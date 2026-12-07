@@ -16,11 +16,9 @@ function pickWeighted(weights: Record<HandNumber, number>): HandNumber {
 }
 
 export function chooseAITossDecision(difficulty: AIDifficulty): 'host' | 'guest' {
-  // 'guest' is AI, 'host' is Human player
   if (difficulty === 'casual') {
     return Math.random() < 0.5 ? 'guest' : 'host';
   }
-  // Pro AI slightly favors batting first to set pressure
   return Math.random() < 0.65 ? 'guest' : 'host';
 }
 
@@ -35,13 +33,14 @@ export function chooseAINumber(params: {
   const { difficulty, aiRole, ballLog, score, target, wicketsLeft } = params;
 
   if (difficulty === 'casual') {
+    // Casual AI actively includes 0 since 0 scores the bowler's number
     if (aiRole === 'BAT') {
-      return pickWeighted({ 0: 0.7, 1: 1.1, 2: 1.3, 3: 1.2, 4: 1.4, 5: 1.0, 6: 1.1 });
+      return pickWeighted({ 0: 1.0, 1: 1.1, 2: 1.25, 3: 1.2, 4: 1.35, 5: 1.0, 6: 1.1 });
     }
-    return pickWeighted({ 0: 0.8, 1: 1.2, 2: 1.2, 3: 1.2, 4: 1.3, 5: 1.0, 6: 1.1 });
+    return pickWeighted({ 0: 0.95, 1: 1.15, 2: 1.2, 3: 1.2, 4: 1.25, 5: 1.05, 6: 1.1 });
   }
 
-  // Pro AI: pattern-adaptive frequency + recency + match situation engine
+  // Pro AI: pattern-adaptive frequency + recency + 0-steal awareness
   const humanPicksWhenBatting = ballLog
     .filter((b) => b.batterSide === 'host')
     .map((b) => b.batterPick);
@@ -50,24 +49,23 @@ export function chooseAINumber(params: {
     .map((b) => b.bowlerPick);
 
   if (aiRole === 'BOWL') {
-    // AI wants to MATCH the human batter's pick to take a wicket
+    // AI wants to MATCH the human batter's pick (including catching 0 vs 0!)
+    // and avoid feeding high runs if human spams 0
     const weights: Record<HandNumber, number> = {
-      0: 0.5,
-      1: 1.0,
-      2: 1.1,
-      3: 1.1,
-      4: 1.35,
+      0: 0.95,
+      1: 1.05,
+      2: 1.15,
+      3: 1.15,
+      4: 1.3,
       5: 1.05,
-      6: 1.45,
+      6: 1.35,
     };
 
-    // Analyze human's batting history with exponential recency decay
     humanPicksWhenBatting.forEach((pick, idx) => {
       const recency = 0.6 + (idx / Math.max(1, humanPicksWhenBatting.length)) * 1.4;
       weights[pick] += recency * 0.9;
     });
 
-    // Bigram transition check: what did human pick after their last pick?
     if (humanPicksWhenBatting.length >= 2) {
       const last = humanPicksWhenBatting[humanPicksWhenBatting.length - 1];
       for (let i = 0; i < humanPicksWhenBatting.length - 1; i++) {
@@ -76,32 +74,37 @@ export function chooseAINumber(params: {
           weights[nextPick] += 1.25;
         }
       }
-      // Also account for repeat aversion or double-tap habits
-      if (last === 6 || last === 4) {
+      if (last === 0 || last === 6 || last === 4) {
         weights[last] += 0.65;
       }
     }
 
-    // If human needs <= 6 runs to win, they often reach for the exact gap or 4/6
+    // If human has been picking 0 frequently to steal runs, bowl 0 or 1/2 to limit damage
+    const recentZeroCount = humanPicksWhenBatting.slice(-4).filter((p) => p === 0).length;
+    if (recentZeroCount >= 2) {
+      weights[0] += 1.4;
+      weights[1] += 0.7;
+      weights[6] *= 0.55;
+    }
+
     if (target !== null) {
       const needed = target - score;
       if (needed >= 1 && needed <= 6) {
-        weights[needed as HandNumber] += 1.6;
-        weights[6] += 0.8;
+        weights[needed as HandNumber] += 1.5;
+        weights[0] += 0.5;
       }
     }
 
-    // If human has 1 wicket left, they sometimes play cautious 0/1/2
     if (wicketsLeft === 1) {
-      weights[0] += 0.4;
-      weights[1] += 0.5;
-      weights[2] += 0.5;
+      weights[0] += 0.45;
+      weights[1] += 0.45;
     }
 
     return pickWeighted(weights);
   }
 
-  // AI is BATTING: wants to AVOID matching the human bowler's pick while maximizing runs
+  // AI is BATTING:
+  // Since Batter 0 scores the Bowler's number, AI uses 0 strategically when human bowls big numbers!
   const avoidScores: Record<HandNumber, number> = {
     0: 0,
     1: 0,
@@ -112,9 +115,11 @@ export function chooseAINumber(params: {
     6: 0,
   };
 
+  let humanBowlSum = 0;
   humanPicksWhenBowling.forEach((pick, idx) => {
     const recency = 0.6 + (idx / Math.max(1, humanPicksWhenBowling.length)) * 1.3;
     avoidScores[pick] += recency;
+    humanBowlSum += pick;
   });
 
   if (humanPicksWhenBowling.length >= 1) {
@@ -122,29 +127,32 @@ export function chooseAINumber(params: {
     avoidScores[lastBowled] += 0.85;
   }
 
+  const avgHumanBowl =
+    humanPicksWhenBowling.length > 0 ? humanBowlSum / humanPicksWhenBowling.length : 3.2;
+
+  // Higher 0 weight when human tends to bowl 4, 5, or 6
+  const zeroStrategicWeight = avgHumanBowl >= 3.5 ? 1.65 : 1.05;
+
   const batWeights: Record<HandNumber, number> = {
-    0: 0.35, // Only rarely dot when batting
-    1: 0.9,
+    0: zeroStrategicWeight,
+    1: 0.85,
     2: 1.15,
     3: 1.35,
     4: 1.75,
     5: 1.65,
-    6: 2.0,
+    6: 1.95,
   };
 
-  // Penalize numbers the human frequently bowls
   for (const n of ALL_NUMS) {
     batWeights[n] = Math.max(0.2, batWeights[n] / (1 + avoidScores[n] * 0.48));
   }
 
-  // Smart chase finishing
   if (target !== null) {
     const needed = target - score;
     if (needed <= 6 && needed >= 1) {
-      // Slightly prefer winning safely with a number >= needed if available, or 1-3 if low
       for (const n of ALL_NUMS) {
         if (n >= needed) {
-          batWeights[n] *= 1.35;
+          batWeights[n] *= 1.3;
         }
       }
     }

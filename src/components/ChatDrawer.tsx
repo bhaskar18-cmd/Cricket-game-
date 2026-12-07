@@ -1,12 +1,24 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Send, X } from 'lucide-react';
-import { ChatMessage, PlayerSide, QUICK_REACTIONS } from '../types/game';
+import {
+  ActiveGame,
+  BRICKS_QUICK_REACTIONS,
+  ChatMessage,
+  CRICKET_QUICK_REACTIONS,
+  DOTS_QUICK_REACTIONS,
+  LUDO_QUICK_REACTIONS,
+  PlayerSide,
+  SOCCER_QUICK_REACTIONS,
+} from '../types/game';
+import { LUDO_COLOR_META } from '../utils/ludoEngine';
 
 interface ChatDrawerProps {
   open: boolean;
   onClose: () => void;
   messages: ChatMessage[];
   localSide: PlayerSide;
+  localPlayerId?: string;
+  activeGame: ActiveGame;
   onSendMessage: (text: string, isReaction?: boolean) => void;
 }
 
@@ -15,10 +27,22 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
   onClose,
   messages,
   localSide,
+  localPlayerId,
+  activeGame,
   onSendMessage,
 }) => {
   const [draft, setDraft] = useState('');
   const listEndRef = useRef<HTMLDivElement | null>(null);
+  const quickChips =
+    activeGame === 'soccer'
+      ? SOCCER_QUICK_REACTIONS
+      : activeGame === 'dots'
+        ? DOTS_QUICK_REACTIONS
+        : activeGame === 'bricks'
+          ? BRICKS_QUICK_REACTIONS
+          : activeGame === 'ludo'
+            ? LUDO_QUICK_REACTIONS
+            : CRICKET_QUICK_REACTIONS;
 
   useEffect(() => {
     if (open) {
@@ -68,18 +92,32 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
             </div>
           ) : (
             messages.map((msg) => {
-              const isMine = msg.senderSide === localSide;
+              const isMine =
+                msg.senderId && localPlayerId
+                  ? msg.senderId === localPlayerId
+                  : msg.senderSide === localSide;
               const time = new Date(msg.timestamp).toLocaleTimeString([], {
                 hour: '2-digit',
                 minute: '2-digit',
               });
+              const colorMeta = msg.senderColor
+                ? LUDO_COLOR_META[msg.senderColor]
+                : null;
               return (
                 <div
                   key={msg.id}
                   className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}
                 >
                   <div className="flex items-center gap-1.5 text-[11px] text-slate-400 mb-0.5 px-1">
-                    <span className="font-medium text-slate-300">{isMine ? 'You' : msg.senderName}</span>
+                    {colorMeta && (
+                      <span
+                        className="w-2 h-2 rounded-full shrink-0"
+                        style={{ backgroundColor: colorMeta.hex }}
+                      />
+                    )}
+                    <span className="font-medium text-slate-300">
+                      {isMine ? 'You' : msg.senderName}
+                    </span>
                     <span aria-hidden="true">·</span>
                     <span className="font-mono tabular-nums">{time}</span>
                   </div>
@@ -101,7 +139,7 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
 
         {/* Quick Reactions */}
         <div className="px-3 py-2 border-t border-white/8 flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0">
-          {QUICK_REACTIONS.map((chip) => (
+          {quickChips.map((chip) => (
             <button
               key={chip}
               type="button"

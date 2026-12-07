@@ -1,5 +1,15 @@
+export type ActiveGame = 'cricket' | 'soccer' | 'dots' | 'bricks' | 'ludo';
 export type HandNumber = 0 | 1 | 2 | 3 | 4 | 5 | 6;
-export type WicketOption = 1 | 3 | 5;
+export type MatchFormat = 'unlimited' | 'limited';
+export type WicketOption = 1 | 3 | 5 | 7;
+export type OversOption = 2 | 5 | 7;
+export type SoccerTargetGoals = 3 | 5;
+export type DotsGridSize = 5 | 7 | 8 | 10;
+export type WordLength = 4 | 5 | 6 | 7 | 8;
+export type WordRuleMode = 'dictionary' | 'freestyle';
+export type LudoColor = 'red' | 'green' | 'yellow' | 'blue';
+export type LudoPlayerCount = 2 | 3 | 4;
+export type LudoTokensPerPlayer = 2 | 4;
 export type AIDifficulty = 'casual' | 'pro';
 export type GameMode = 'online' | 'solo';
 export type PlayerSide = 'host' | 'guest'; // In solo mode: player = 'host', AI = 'guest'
@@ -8,10 +18,58 @@ export type MatchPhase = 'LOBBY' | 'ROOM_WAIT' | 'TOSS' | 'PLAYING' | 'INNINGS_B
 export type CoinSide = 'HEADS' | 'TAILS';
 export type TossStage = 'PICK_SIDE' | 'READY_TO_FLIP' | 'FLIPPING' | 'CHOOSE_INNINGS';
 
+export interface RoomPlayer {
+  id: string; // 'host' or PeerJS peerId for guests, or 'ai-...' for AI
+  name: string;
+  color: LudoColor;
+  isHost: boolean;
+  isAI: boolean;
+}
+
+export type CricketTeamMode = '1v1' | '2v2';
+export type CricketTeamId = 'A' | 'B';
+
+export interface CricketLobbySlot {
+  team: CricketTeamId;
+  slotIndex: 0 | 1;
+  playerId: string | null; // null = empty slot (fills with AI Bot on match start)
+  playerName: string | null;
+  isHost: boolean;
+}
+
+export interface CricketSwapRequest {
+  requestId: string;
+  fromPlayerId: string;
+  fromPlayerName: string;
+  fromTeam: CricketTeamId;
+  fromSlot: 0 | 1;
+  toPlayerId: string;
+  toPlayerName: string;
+  toTeam: CricketTeamId;
+  toSlot: 0 | 1;
+}
+
+export interface CricketTeamPlayer {
+  id: string;
+  name: string;
+  team: CricketTeamId;
+  slotIndex: 0 | 1;
+  isHost: boolean;
+  isAI: boolean;
+  runs: number;
+  balls: number;
+  fours: number;
+  sixes: number;
+  outs: number;
+}
+
 export interface BallLogEntry {
   id: number;
   innings: 1 | 2;
+  isSuperOver: boolean;
   batterSide: PlayerSide;
+  batterName?: string;
+  bowlerName?: string;
   batterPick: HandNumber;
   bowlerPick: HandNumber;
   runs: number;
@@ -20,8 +78,10 @@ export interface BallLogEntry {
 
 export interface ChatMessage {
   id: string;
+  senderId?: string;
   senderSide: PlayerSide;
   senderName: string;
+  senderColor?: LudoColor;
   text: string;
   isReaction?: boolean;
   timestamp: number;
@@ -34,7 +94,7 @@ export interface InningsSummary {
   balls: number;
   fours: number;
   sixes: number;
-  highestStreak: number; // Highest consecutive scoring/safe balls or partnership runs
+  highestStreak: number;
 }
 
 export interface TossState {
@@ -50,6 +110,8 @@ export interface RevealState {
   hostPick: HandNumber;
   guestPick: HandNumber;
   batterSide: PlayerSide;
+  strikerName?: string;
+  bowlerName?: string;
   runsScored: number;
   isWicket: boolean;
   isDot: boolean;
@@ -59,12 +121,22 @@ export interface RevealState {
 export interface MatchState {
   phase: MatchPhase;
   mode: GameMode;
+  teamMode: CricketTeamMode;
+  format: MatchFormat;
   maxWickets: WicketOption;
+  maxOvers: OversOption;
   aiDifficulty: AIDifficulty;
   hostName: string;
   guestName: string;
+  teamPlayers?: CricketTeamPlayer[];
+  strikerId?: string;
+  nonStrikerId?: string;
+  activeBowlerId?: string;
+  bowlForAITakeover?: boolean;
+  rematchReadyIds?: string[];
   toss: TossState;
   innings: 1 | 2;
+  isSuperOver: boolean;
   battingSide: PlayerSide;
   score: number;
   wickets: number;
@@ -72,6 +144,8 @@ export interface MatchState {
   target: number | null;
   innings1: InningsSummary | null;
   innings2: InningsSummary | null;
+  superOver1: InningsSummary | null;
+  superOver2: InningsSummary | null;
   currentStreakRuns: number;
   bestStreakRuns: number;
   ballLog: BallLogEntry[];
@@ -84,17 +158,222 @@ export interface MatchState {
   guestRematchReady: boolean;
 }
 
+// Flick Soccer (Tabletop Finger Football) Types
+export interface SoccerPuck {
+  id: number; // 0-4 host, 5-9 guest
+  side: PlayerSide;
+  jersey: number; // 1-5
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+}
+
+export interface SoccerBall {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+}
+
+export type SoccerPhase = 'AIMING' | 'SIMULATING' | 'GOAL_CELEBRATION' | 'MATCH_OVER';
+
+export interface SoccerMatchState {
+  mode: GameMode;
+  aiDifficulty: AIDifficulty;
+  targetGoals: SoccerTargetGoals;
+  hostName: string;
+  guestName: string;
+  hostScore: number;
+  guestScore: number;
+  turnSide: PlayerSide;
+  phase: SoccerPhase;
+  shotCount: number;
+  lastGoalBy: PlayerSide | null;
+  winnerSide: PlayerSide | null;
+  pucks: SoccerPuck[];
+  ball: SoccerBall;
+  hostRematchReady: boolean;
+  guestRematchReady: boolean;
+}
+
+// Dots & Boxes Types
+export type DotsLineOrientation = 'h' | 'v';
+export type DotsPhase = 'PLAYING' | 'MATCH_OVER';
+
+export interface DotsMoveRecord {
+  orientation: DotsLineOrientation;
+  index: number;
+  by: PlayerSide;
+  moveNumber: number;
+}
+
+export interface DotsMatchState {
+  mode: GameMode;
+  aiDifficulty: AIDifficulty;
+  gridSize: DotsGridSize; // Boxes per side (5, 7, 8, or 10)
+  hostName: string;
+  guestName: string;
+  hostStamp: string;
+  guestStamp: string;
+  hostScore: number;
+  guestScore: number;
+  turnSide: PlayerSide;
+  phase: DotsPhase;
+  winnerSide: PlayerSide | 'TIE' | null;
+  totalMoves: number;
+  hLines: (PlayerSide | null)[]; // (gridSize + 1) * gridSize
+  vLines: (PlayerSide | null)[]; // gridSize * (gridSize + 1)
+  boxes: (PlayerSide | null)[]; // gridSize * gridSize
+  lastMove: DotsMoveRecord | null;
+  bonusTurn: boolean;
+  lastCapturedCount: number;
+  bonusStreak: number;
+  hostRematchReady: boolean;
+  guestRematchReady: boolean;
+}
+
+// Word Bricks Types
+export type BricksPhase = 'SETUP' | 'PLAYING' | 'MATCH_OVER';
+
+export interface BrickHitInfo {
+  letterIndex: number;
+  letter: string;
+}
+
+export interface BricksLastAction {
+  type: 'SMASH' | 'GUESS';
+  by: PlayerSide;
+  brickIndex?: number;
+  hit?: boolean;
+  letter?: string;
+  letterIndex?: number;
+  guess?: string;
+  correct?: boolean;
+  seq: number;
+}
+
+export interface BricksSecretSetup {
+  word: string;
+  placements: number[]; // length N; placements[letterIndex] = brickIndex (0..99)
+}
+
+export interface BricksMatchState {
+  mode: GameMode;
+  aiDifficulty: AIDifficulty;
+  wordLength: WordLength;
+  wordRule: WordRuleMode;
+  hostName: string;
+  guestName: string;
+  phase: BricksPhase;
+  turnSide: PlayerSide;
+  turnCount: number;
+  hostReady: boolean;
+  guestReady: boolean;
+  hostWallSmashed: boolean[]; // 100 bricks (defended by Host, smashed by Guest)
+  hostWallHits: (BrickHitInfo | null)[]; // 100 bricks
+  hostRevealedSlots: (string | null)[]; // length wordLength (Host's word uncovered by Guest)
+  guestWallSmashed: boolean[]; // 100 bricks (defended by Guest, smashed by Host)
+  guestWallHits: (BrickHitInfo | null)[]; // 100 bricks
+  guestRevealedSlots: (string | null)[]; // length wordLength (Guest's word uncovered by Host)
+  hostGuessUsed: boolean;
+  guestGuessUsed: boolean;
+  hostLastGuessWrong: string | null;
+  guestLastGuessWrong: string | null;
+  pendingSmash: { attackerSide: PlayerSide; brickIndex: number } | null;
+  pendingGuess: { attackerSide: PlayerSide; guess: string } | null;
+  lastAction: BricksLastAction | null;
+  winnerSide: PlayerSide | null;
+  winReason: 'ALL_BRICKS' | 'WORD_GUESSED' | null;
+  hostRevealedSecretWord: string | null;
+  guestRevealedSecretWord: string | null;
+  hostRematchReady: boolean;
+  guestRematchReady: boolean;
+}
+
+// Ludo Types (2, 3, or 4 Players with Automatic AI Seat Fill)
+export type LudoPhase = 'PLAYING' | 'MATCH_OVER';
+export type LudoTurnStep = 'ROLL' | 'MOVE' | 'ANIMATING';
+
+export interface LudoSeat {
+  color: LudoColor;
+  playerId: string; // 'host', peerId, or 'ai-green' etc.
+  name: string;
+  isHost: boolean;
+  isAI: boolean;
+  tokens: number[]; // length 2 or 4: -1 = yard, 0..50 = outer track steps, 51..55 = home stretch, 56 = home finished
+  finishedRank: number | null; // 1, 2, 3, 4
+}
+
+export interface LudoLastEvent {
+  seq: number;
+  type: 'DICE' | 'MOVE' | 'CAPTURE' | 'SAFE_STAR' | 'HOME' | 'NO_MOVE' | 'FORFEIT_SIXES';
+  color: LudoColor;
+  diceValue?: number;
+  tokenIndex?: number;
+  capturedColor?: LudoColor;
+  message: string;
+}
+
+export interface LudoMatchState {
+  mode: GameMode;
+  aiDifficulty: AIDifficulty;
+  playerCount: LudoPlayerCount;
+  tokensPerPlayer: LudoTokensPerPlayer;
+  seats: LudoSeat[]; // active seats in clockwise turn order
+  currentTurnIndex: number; // index into seats
+  turnStep: LudoTurnStep;
+  diceValue: number | null;
+  diceSeq: number;
+  consecutiveSixes: number;
+  legalTokenIndices: number[];
+  finishOrder: LudoColor[];
+  phase: LudoPhase;
+  lastEvent: LudoLastEvent | null;
+  rematchReadyIds: string[];
+}
+
 export type PeerMessage =
-  | { type: 'HELLO'; name: string; version: number }
+  | { type: 'HELLO'; name: string; version: number; peerId?: string }
   | { type: 'PING'; ts: number }
   | { type: 'PONG'; ts: number }
-  | { type: 'SETTINGS_UPDATE'; maxWickets: WicketOption }
+  | { type: 'ROOM_FULL' }
+  | { type: 'ROSTER_UPDATE'; players: RoomPlayer[] }
+  | {
+      type: 'SETTINGS_UPDATE';
+      activeGame: ActiveGame;
+      cricketTeamMode: CricketTeamMode;
+      cricketSlots?: CricketLobbySlot[];
+      format: MatchFormat;
+      maxWickets: WicketOption;
+      maxOvers: OversOption;
+      soccerTargetGoals: SoccerTargetGoals;
+      dotsGridSize: DotsGridSize;
+      bricksWordLength: WordLength;
+      bricksWordRule: WordRuleMode;
+      ludoPlayerCount: LudoPlayerCount;
+      ludoTokensPerPlayer: LudoTokensPerPlayer;
+    }
+  | { type: 'CRICKET_SLOTS_UPDATE'; slots: CricketLobbySlot[] }
+  | { type: 'CRICKET_MOVE_SLOT'; playerId: string; toTeam: CricketTeamId; toSlot: 0 | 1 }
+  | { type: 'CRICKET_SWAP_REQUEST'; request: CricketSwapRequest }
+  | { type: 'CRICKET_SWAP_RESPONSE'; requestId: string; accepted: boolean }
+  | { type: 'CRICKET_BOWL_FOR_AI'; playerId: string; enabled: boolean }
+  | {
+      type: 'SWITCH_GAME';
+      game: ActiveGame;
+      cricketState?: MatchState | null;
+      soccerState?: SoccerMatchState | null;
+      dotsState?: DotsMatchState | null;
+      bricksState?: BricksMatchState | null;
+      ludoState?: LudoMatchState | null;
+    }
   | { type: 'START_TOSS' }
-  | { type: 'TOSS_CALL'; call: CoinSide }
+  | { type: 'TOSS_CALL'; call: CoinSide; playerId?: string }
   | { type: 'TOSS_FLIP_START'; coinResult: CoinSide; winnerSide: PlayerSide }
-  | { type: 'TOSS_DECISION'; firstBatterSide: PlayerSide }
-  | { type: 'PICK_LOCKED'; ballNumber: number }
-  | { type: 'PICK_SUBMIT'; ballNumber: number; value: HandNumber }
+  | { type: 'TOSS_DECISION'; firstBatterSide: PlayerSide; playerId?: string }
+  | { type: 'PICK_LOCKED'; ballNumber: number; lockedSide?: PlayerSide }
+  | { type: 'PICK_SUBMIT'; ballNumber: number; value: HandNumber; playerId?: string }
   | {
       type: 'BALL_RESOLVED';
       ballNumber: number;
@@ -102,13 +381,92 @@ export type PeerMessage =
       guestPick: HandNumber;
       nextState: MatchState;
     }
-  | { type: 'START_SECOND_INNINGS' }
+  | { type: 'START_NEXT_INNINGS' }
   | { type: 'CHAT_MESSAGE'; message: ChatMessage }
-  | { type: 'REMATCH_READY'; side: PlayerSide }
+  | { type: 'REMATCH_READY'; side: PlayerSide; playerId?: string }
   | { type: 'REMATCH_START'; state: MatchState }
-  | { type: 'FULL_STATE_SYNC'; state: MatchState };
+  | {
+      type: 'FULL_STATE_SYNC';
+      activeGame: ActiveGame;
+      players?: RoomPlayer[];
+      cricketTeamMode?: CricketTeamMode;
+      cricketSlots?: CricketLobbySlot[];
+      cricketState: MatchState | null;
+      soccerState: SoccerMatchState | null;
+      dotsState: DotsMatchState | null;
+      bricksState: BricksMatchState | null;
+      ludoState: LudoMatchState | null;
+    }
+  // Flick Soccer P2P messages
+  | {
+      type: 'SOCCER_SHOT';
+      shotId: number;
+      shooterSide: PlayerSide;
+      puckIndex: number;
+      vx: number;
+      vy: number;
+    }
+  | {
+      type: 'SOCCER_SNAPSHOT';
+      shotId: number;
+      pucks: SoccerPuck[];
+      ball: SoccerBall;
+      hostScore: number;
+      guestScore: number;
+      turnSide: PlayerSide;
+      phase: SoccerPhase;
+      lastGoalBy: PlayerSide | null;
+      winnerSide: PlayerSide | null;
+    }
+  | { type: 'SOCCER_TURN_TIMEOUT'; nextTurnSide: PlayerSide }
+  | { type: 'SOCCER_KICKOFF_RESET'; kickOffSide: PlayerSide; pucks: SoccerPuck[]; ball: SoccerBall }
+  | { type: 'SOCCER_REMATCH_READY'; side: PlayerSide }
+  | { type: 'SOCCER_REMATCH_START'; state: SoccerMatchState }
+  // Dots & Boxes P2P messages
+  | {
+      type: 'DOTS_MOVE';
+      orientation: DotsLineOrientation;
+      index: number;
+      side: PlayerSide;
+      moveNumber: number;
+    }
+  | { type: 'DOTS_REMATCH_READY'; side: PlayerSide }
+  | { type: 'DOTS_REMATCH_START'; state: DotsMatchState }
+  // Word Bricks P2P messages
+  | { type: 'BRICKS_LOCKED'; side: PlayerSide }
+  | { type: 'BRICKS_SMASH_REQUEST'; attackerSide: PlayerSide; brickIndex: number; seq: number }
+  | {
+      type: 'BRICKS_SMASH_RESULT';
+      attackerSide: PlayerSide;
+      brickIndex: number;
+      hit: boolean;
+      letter?: string;
+      letterIndex?: number;
+      isVictory: boolean;
+      defenderSecretWord?: string;
+      defenderPlacements?: number[];
+      seq: number;
+    }
+  | { type: 'BRICKS_GUESS_REQUEST'; attackerSide: PlayerSide; guess: string; seq: number }
+  | {
+      type: 'BRICKS_GUESS_RESULT';
+      attackerSide: PlayerSide;
+      guess: string;
+      correct: boolean;
+      defenderSecretWord?: string;
+      defenderPlacements?: number[];
+      seq: number;
+    }
+  | { type: 'BRICKS_REVEAL_WORD'; side: PlayerSide; word: string; placements: number[] }
+  | { type: 'BRICKS_REMATCH_READY'; side: PlayerSide }
+  | { type: 'BRICKS_REMATCH_START'; state: BricksMatchState }
+  // Ludo P2P messages (Host-Authoritative Star Topology)
+  | { type: 'LUDO_ROLL_REQUEST'; playerId: string }
+  | { type: 'LUDO_MOVE_REQUEST'; playerId: string; tokenIndex: number }
+  | { type: 'LUDO_STATE_SYNC'; state: LudoMatchState }
+  | { type: 'LUDO_REMATCH_READY'; playerId: string };
 
-export const QUICK_REACTIONS = [
+export const CRICKET_QUICK_REACTIONS = [
   'Out next ball! 🎯',
   'What a 6! 🔥',
   'Nice ball 👏',
@@ -116,3 +474,37 @@ export const QUICK_REACTIONS = [
   'Close one! 😅',
   'GG!',
 ] as const;
+
+export const SOCCER_QUICK_REACTIONS = [
+  'What a goal! ⚽🔥',
+  'Close post! 😱',
+  'Great save! 🧤',
+  '😂',
+  'GG!',
+] as const;
+
+export const DOTS_QUICK_REACTIONS = [
+  'Nice chain! 🔥',
+  'Trapped you! 😈',
+  'My box! 🟦',
+  '😂',
+  'GG!',
+] as const;
+
+export const BRICKS_QUICK_REACTIONS = [
+  'Found a letter! 🧱🔥',
+  'So close! 😱',
+  'Empty brick! 😂',
+  'Guessing it! 🧠',
+  'GG!',
+] as const;
+
+export const LUDO_QUICK_REACTIONS = [
+  'Six!! 🎲🔥',
+  'Captured! 😂',
+  'Safe star! ⭐',
+  'Nooo! 😱',
+  'GG!',
+] as const;
+
+export const QUICK_REACTIONS = CRICKET_QUICK_REACTIONS;

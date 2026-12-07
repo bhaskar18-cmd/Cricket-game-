@@ -8,21 +8,26 @@ import {
   WifiOff,
 } from 'lucide-react';
 import {
+  ActiveGame,
   CoinSide,
   ConnectionStatus,
   MatchState,
   PlayerSide,
 } from '../types/game';
+import { getCricketSideLabel, getLocalCricketSide } from '../utils/gameEngine';
+import { GameSwitcherBar } from './GameSwitcherBar';
 import { CoinSVG } from './HandIcon';
 
 interface TossScreenProps {
   match: MatchState;
   localSide: PlayerSide;
+  localPlayerId?: string;
   connectionStatus: ConnectionStatus;
   muted: boolean;
   onToggleMute: () => void;
   onReconnect: () => void;
   onExit: () => void;
+  onSwitchGame: (game: ActiveGame) => void;
   onGuestCall: (call: CoinSide) => void;
   onHostFlip: () => void;
   onWinnerChoose: (firstBatterSide: PlayerSide) => void;
@@ -31,32 +36,77 @@ interface TossScreenProps {
 export const TossScreen: React.FC<TossScreenProps> = ({
   match,
   localSide,
+  localPlayerId,
   connectionStatus,
   muted,
   onToggleMute,
   onReconnect,
   onExit,
+  onSwitchGame,
   onGuestCall,
   onHostFlip,
   onWinnerChoose,
 }) => {
   const { toss } = match;
   const isOnline = match.mode === 'online';
+  const is2v2 = match.teamMode === '2v2' && Boolean(match.teamPlayers);
+  const myId = localPlayerId || (localSide === 'host' ? 'host' : 'guest');
+  const effectiveSide = getLocalCricketSide(match, myId, localSide);
 
-  // In Solo mode: localSide is 'host' (player), AI is 'guest'
+  const hasHumanOnTeamB =
+    is2v2 && match.teamPlayers
+      ? match.teamPlayers.some((p) => p.team === 'B' && !p.isAI)
+      : true;
+
+  // In Solo mode: localSide is 'host' (player)
+  // In Online 1v1: guest calls; In Online 2v2: Team B human calls (or Host if Team B is all AI)
   const canPickSide =
-    toss.stage === 'PICK_SIDE' && (isOnline ? localSide === 'guest' : localSide === 'host');
+    toss.stage === 'PICK_SIDE' &&
+    (isOnline
+      ? is2v2
+        ? hasHumanOnTeamB
+          ? effectiveSide === 'guest'
+          : localSide === 'host'
+        : localSide === 'guest'
+      : localSide === 'host');
+
   const canFlip =
     toss.stage === 'READY_TO_FLIP' && localSide === 'host';
+
   const isTossWinner =
-    toss.stage === 'CHOOSE_INNINGS' && toss.winnerSide === localSide;
+    toss.stage === 'CHOOSE_INNINGS' && toss.winnerSide === effectiveSide;
 
   const winnerName =
     toss.winnerSide === 'host'
-      ? match.hostName
+      ? getCricketSideLabel(match, 'host')
       : toss.winnerSide === 'guest'
-        ? match.guestName
+        ? getCricketSideLabel(match, 'guest')
         : '';
+
+  const callerLabel = isOnline
+    ? is2v2
+      ? hasHumanOnTeamB
+        ? 'Team B'
+        : match.hostName
+      : match.guestName
+    : match.hostName;
+
+  const teamALineup =
+    is2v2 && match.teamPlayers
+      ? match.teamPlayers
+          .filter((p) => p.team === 'A')
+          .sort((a, b) => a.slotIndex - b.slotIndex)
+          .map((p) => p.name)
+          .join(' & ')
+      : '';
+  const teamBLineup =
+    is2v2 && match.teamPlayers
+      ? match.teamPlayers
+          .filter((p) => p.team === 'B')
+          .sort((a, b) => a.slotIndex - b.slotIndex)
+          .map((p) => p.name)
+          .join(' & ')
+      : '';
 
   const coinFace: CoinSide = toss.coinResult || toss.guestCall || 'HEADS';
 
@@ -68,17 +118,19 @@ export const TossScreen: React.FC<TossScreenProps> = ({
       </div>
 
       {/* Top Bar */}
-      <header className="relative z-10 h-14 px-4 sm:px-6 max-w-4xl w-full mx-auto flex items-center justify-between border-b border-white/8 shrink-0">
+      <header className="relative z-10 h-14 px-2.5 sm:px-6 max-w-5xl w-full mx-auto flex items-center justify-between gap-2 border-b border-white/8 shrink-0">
         <button
           type="button"
           onClick={onExit}
-          className="min-h-[44px] px-3 -ml-2 rounded-xl text-slate-300 hover:text-white hover:bg-white/8 flex items-center gap-1.5 text-sm font-medium cursor-pointer"
+          className="min-h-[40px] px-2 sm:px-3 rounded-xl text-slate-300 hover:text-white hover:bg-white/8 flex items-center gap-1 text-xs sm:text-sm font-medium cursor-pointer shrink-0"
         >
           <ArrowLeft className="w-4 h-4" />
-          <span>Leave</span>
+          <span className="hidden sm:inline">Leave</span>
         </button>
 
-        <div className="flex items-center gap-2">
+        <GameSwitcherBar activeGame="cricket" onSwitchGame={onSwitchGame} compact />
+
+        <div className="flex items-center gap-1.5 shrink-0">
           {isOnline && (
             <div className="flex items-center gap-2">
               <span
@@ -110,7 +162,7 @@ export const TossScreen: React.FC<TossScreenProps> = ({
                   className="min-h-[36px] px-2.5 rounded-lg bg-rose-500/20 border border-rose-400/40 text-xs font-semibold text-rose-200 flex items-center gap-1 cursor-pointer"
                 >
                   <RefreshCw className="w-3 h-3" />
-                  <span>Reconnect</span>
+                  <span>Retry Connection</span>
                 </button>
               )}
             </div>
@@ -132,11 +184,21 @@ export const TossScreen: React.FC<TossScreenProps> = ({
         <div className="w-full rounded-3xl bg-slate-900/70 backdrop-blur-xl border border-white/10 p-5 sm:p-7 flex flex-col items-center text-center gap-5 shadow-2xl">
           <div>
             <p className="text-xs font-semibold text-cyan-300 tracking-wide">
-              Match Toss · {match.maxWickets} {match.maxWickets === 1 ? 'Wicket' : 'Wickets'}
+              {is2v2 ? '2v2 Team Toss' : 'Match Toss'} ·{' '}
+              {match.format === 'unlimited'
+                ? 'Unlimited Overs'
+                : `${match.maxOvers} Overs`}{' '}
+              · {match.maxWickets} {match.maxWickets === 1 ? 'Wicket' : 'Wickets'}
             </p>
             <h2 className="font-display text-2xl sm:text-3xl font-extrabold text-white mt-1">
-              {match.hostName} vs {match.guestName}
+              {getCricketSideLabel(match, 'host')} vs {getCricketSideLabel(match, 'guest')}
             </h2>
+            {is2v2 && (
+              <p className="text-xs text-slate-400 mt-1">
+                <span className="text-cyan-300 font-medium">{teamALineup}</span> vs{' '}
+                <span className="text-emerald-300 font-medium">{teamBLineup}</span>
+              </p>
+            )}
           </div>
 
           {/* 3D Animated Coin */}
@@ -173,7 +235,7 @@ export const TossScreen: React.FC<TossScreenProps> = ({
                 </>
               ) : (
                 <p className="text-sm text-cyan-300 font-medium py-2">
-                  Waiting for {match.guestName} to call Heads or Tails...
+                  Waiting for {callerLabel} to call Heads or Tails...
                 </p>
               )}
             </div>
@@ -182,7 +244,7 @@ export const TossScreen: React.FC<TossScreenProps> = ({
           {toss.stage === 'READY_TO_FLIP' && (
             <div className="w-full flex flex-col gap-3">
               <p className="text-sm text-slate-300">
-                {isOnline ? match.guestName : match.hostName} called{' '}
+                {callerLabel} called{' '}
                 <span className="font-mono font-bold text-cyan-300">{toss.guestCall}</span>
               </p>
               {canFlip ? (
@@ -195,7 +257,7 @@ export const TossScreen: React.FC<TossScreenProps> = ({
                 </button>
               ) : (
                 <p className="text-sm text-cyan-300 font-medium py-2">
-                  Waiting for {match.hostName} to flip the coin...
+                  Waiting for Host to flip the coin...
                 </p>
               )}
             </div>
@@ -222,14 +284,14 @@ export const TossScreen: React.FC<TossScreenProps> = ({
                 <div className="grid grid-cols-2 gap-3">
                   <button
                     type="button"
-                    onClick={() => onWinnerChoose(localSide)}
+                    onClick={() => onWinnerChoose(effectiveSide)}
                     className="min-h-[52px] rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-sm sm:text-base active:scale-95 transition-all cursor-pointer"
                   >
                     Bat First
                   </button>
                   <button
                     type="button"
-                    onClick={() => onWinnerChoose(localSide === 'host' ? 'guest' : 'host')}
+                    onClick={() => onWinnerChoose(effectiveSide === 'host' ? 'guest' : 'host')}
                     className="min-h-[52px] rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-sm sm:text-base active:scale-95 transition-all cursor-pointer"
                   >
                     Bowl First
