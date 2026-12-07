@@ -1,13 +1,13 @@
+# Trigger fresh APK build
 name: Build Android Debug APK
 
 on:
   push:
-    branches:
-      - main
+    branches: [ main ]
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: build-android-debug-apk-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
