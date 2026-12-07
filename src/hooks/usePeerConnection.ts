@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Peer, { DataConnection } from 'peerjs';
-import { ConnectionStatus, PeerMessage } from '../types/game';
+import { ConnectionStatus, PeerMessage, PeerPingResult } from '../types/game';
 
 const ROOM_PREFIX = 'hc-';
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const MAX_GUEST_CONNECTIONS = 3; // 1 Host + 3 Guests = 4 Human Players max
 
-const ICE_SERVERS: RTCIceServer[] = [
+export const ICE_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' },
   { urls: 'stun:stun2.l.google.com:19302' },
@@ -67,6 +67,9 @@ export function usePeerConnection({
   const manualClosingRef = useRef(false);
   const signalingRetryRef = useRef<number | null>(null);
   const connectTimeoutRef = useRef<number | null>(null);
+  const pendingPingTestsRef = useRef<
+    Map<string, { startedAt: number; resolve: (rttMs: number) => void }>
+  >(new Map());
 
   useEffect(() => {
     onMessageRef.current = onMessage;
@@ -228,6 +231,24 @@ export function usePeerConnection({
         if (msg.type === 'PONG') {
           return;
         }
+        if (msg.type === 'PING_TEST') {
+          try {
+            if (conn.open) {
+              conn.send({ type: 'PONG_TEST', pingId: msg.pingId, ts: msg.ts });
+            }
+          } catch {
+            // Ignore send failure
+          }
+          return;
+        }
+        if (msg.type === 'PONG_TEST') {
+          const entry = pendingPingTestsRef.current.get(msg.pingId);
+          if (entry) {
+            pendingPingTestsRef.current.delete(msg.pingId);
+            entry.resolve(Math.max(1, Math.round(performance.now() - entry.startedAt)));
+          }
+          return;
+        }
         if (msg.type === 'ROOM_FULL') {
           clearConnectTimeout();
           setError('Room is full (maximum 4 human players).');
@@ -330,6 +351,24 @@ export function usePeerConnection({
           return;
         }
         if (msg.type === 'PONG') {
+          return;
+        }
+        if (msg.type === 'PING_TEST') {
+          try {
+            if (conn.open) {
+              conn.send({ type: 'PONG_TEST', pingId: msg.pingId, ts: msg.ts });
+            }
+          } catch {
+            // Ignore send failure
+          }
+          return;
+        }
+        if (msg.type === 'PONG_TEST') {
+          const entry = pendingPingTestsRef.current.get(msg.pingId);
+          if (entry) {
+            pendingPingTestsRef.current.delete(msg.pingId);
+            entry.resolve(Math.max(1, Math.round(performance.now() - entry.startedAt)));
+          }
           return;
         }
 
@@ -630,6 +669,67 @@ export function usePeerConnection({
     return () => window.clearInterval(interval);
   }, [syncHostOpenCount]);
 
+  const measureLiveRoomPings = useCallback(async (): Promise<PeerPingResult[]> => {
+    const pingSingleConn = (
+      conn: DataConnection,
+      peerId: string,
+      label: string
+    ): Promise<PeerPingResult> => {
+      if (!conn.open) {
+        return Promise.resolve({ peerId, label, rttMs: null, status: 'timeout' });
+      }
+      const pingId = `pt-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const startedAt = performance.now();
+
+      return new Promise((resolve) => {
+        const timeoutId = window.setTimeout(() => {
+          if (pendingPingTestsRef.current.has(pingId)) {
+            pendingPingTestsRef.current.delete(pingId);
+            resolve({ peerId, label, rttMs: null, status: 'timeout' });
+          }
+        }, 2500);
+
+        pendingPingTestsRef.current.set(pingId, {
+          startedAt,
+          resolve: (rttMs: number) => {
+            window.clearTimeout(timeoutId);
+            resolve({ peerId, label, rttMs, status: 'ok' });
+          },
+        });
+
+        try {
+          conn.send({ type: 'PING_TEST', pingId, ts: Date.now() });
+        } catch {
+          window.clearTimeout(timeoutId);
+          pendingPingTestsRef.current.delete(pingId);
+          resolve({ peerId, label, rttMs: null, status: 'timeout' });
+        }
+      });
+    };
+
+    if (roleRef.current === 'host') {
+      const openGuests: Array<{ peerId: string; conn: DataConnection }> = [];
+      guestConnsRef.current.forEach((conn, peerId) => {
+        if (conn.open) {
+          openGuests.push({ peerId, conn });
+        }
+      });
+      if (openGuests.length === 0) return [];
+      return Promise.all(
+        openGuests.map((entry, idx) =>
+          pingSingleConn(entry.conn, entry.peerId, `Peer ${idx + 1}`)
+        )
+      );
+    }
+
+    if (roleRef.current === 'guest' && hostConnRef.current?.open) {
+      const res = await pingSingleConn(hostConnRef.current, 'host', 'Host');
+      return [res];
+    }
+
+    return [];
+  }, []);
+
   useEffect(() => {
     return () => {
       cleanupPeer();
@@ -649,5 +749,6 @@ export function usePeerConnection({
     cleanupPeer,
     sendMessage,
     broadcastExcept,
+    measureLiveRoomPings,
   };
 }

@@ -4081,6 +4081,7 @@ export default function App() {
         aiDifficulty={aiDifficulty}
         onChangeAiDifficulty={setAiDifficulty}
         onStartSoloMatch={handleStartSoloMatch}
+        onMeasureLiveRoomPings={peer.measureLiveRoomPings}
       />
     );
   }

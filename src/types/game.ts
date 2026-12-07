@@ -333,10 +333,19 @@ export interface LudoMatchState {
   rematchReadyIds: string[];
 }
 
+export interface PeerPingResult {
+  peerId: string;
+  label: string;
+  rttMs: number | null;
+  status: 'ok' | 'timeout';
+}
+
 export type PeerMessage =
   | { type: 'HELLO'; name: string; version: number; peerId?: string }
   | { type: 'PING'; ts: number }
   | { type: 'PONG'; ts: number }
+  | { type: 'PING_TEST'; pingId: string; ts: number }
+  | { type: 'PONG_TEST'; pingId: string; ts: number }
   | { type: 'ROOM_FULL' }
   | { type: 'ROSTER_UPDATE'; players: RoomPlayer[] }
   | {

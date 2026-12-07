@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  Activity,
   Check,
   Copy,
   Edit3,
@@ -30,6 +31,7 @@ import {
   LudoTokensPerPlayer,
   MatchFormat,
   OversOption,
+  PeerPingResult,
   RoomPlayer,
   SoccerTargetGoals,
   WicketOption,
@@ -39,6 +41,7 @@ import {
 import { buildRoomRoster, LUDO_COLOR_META } from '../utils/ludoEngine';
 import { GameSwitcherBar } from './GameSwitcherBar';
 import { HandIcon } from './HandIcon';
+import { NetworkDiagnosticsModal } from './NetworkDiagnosticsModal';
 
 interface LobbyScreenProps {
   activeGame: ActiveGame;
@@ -93,6 +96,7 @@ interface LobbyScreenProps {
   aiDifficulty: AIDifficulty;
   onChangeAiDifficulty: (d: AIDifficulty) => void;
   onStartSoloMatch: () => void;
+  onMeasureLiveRoomPings: () => Promise<PeerPingResult[]>;
 }
 
 export const LobbyScreen: React.FC<LobbyScreenProps> = ({
@@ -146,12 +150,14 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   aiDifficulty,
   onChangeAiDifficulty,
   onStartSoloMatch,
+  onMeasureLiveRoomPings,
 }) => {
   const [editingName, setEditingName] = useState(!playerName.trim());
   const [nameDraft, setNameDraft] = useState(playerName);
   const [copied, setCopied] = useState(false);
   const [sharedFeedback, setSharedFeedback] = useState<string | null>(null);
   const [showRules, setShowRules] = useState(false);
+  const [showDiagnostics, setShowDiagnostics] = useState(false);
 
   const renderCricketTeamSlots = (interactive: boolean) => {
     const teams: CricketTeamId[] = ['A', 'B'];
@@ -309,21 +315,21 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
 
       {/* Top Header with Always-Accessible Game Switcher */}
       <header className="relative z-10 w-full max-w-5xl mx-auto px-3 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-2.5 border-b border-white/8">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-gradient-to-br from-cyan-500/25 to-emerald-500/20 border border-cyan-400/35 flex items-center justify-center text-cyan-300 shrink-0 shadow-[0_0_20px_rgba(6,182,212,0.18)]">
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-gradient-to-br from-cyan-500/25 to-emerald-500/20 border border-cyan-400/35 flex items-center justify-center text-cyan-300 shrink-0 shadow-[0_0_20px_rgba(6,182,212,0.18)]">
             {activeGame === 'cricket' ? (
-              <HandIcon value={6} className="w-5 h-5 sm:w-6 sm:h-6" />
+              <HandIcon value={6} className="w-4 h-4 sm:w-6 sm:h-6" />
             ) : activeGame === 'soccer' ? (
-              <span className="text-lg" aria-hidden="true">⚽</span>
+              <span className="text-base sm:text-lg" aria-hidden="true">⚽</span>
             ) : activeGame === 'dots' ? (
-              <span className="text-lg" aria-hidden="true">🟦</span>
+              <span className="text-base sm:text-lg" aria-hidden="true">🟦</span>
             ) : activeGame === 'bricks' ? (
-              <span className="text-lg" aria-hidden="true">🧱</span>
+              <span className="text-base sm:text-lg" aria-hidden="true">🧱</span>
             ) : (
-              <span className="text-lg" aria-hidden="true">🎲</span>
+              <span className="text-base sm:text-lg" aria-hidden="true">🎲</span>
             )}
           </div>
-          <h1 className="font-display text-lg sm:text-xl font-extrabold tracking-tight text-white whitespace-nowrap">
+          <h1 className="font-display text-base sm:text-xl font-extrabold tracking-tight text-white whitespace-nowrap">
             Hand Cricket Pro
           </h1>
         </div>
@@ -332,20 +338,28 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
           <GameSwitcherBar activeGame={activeGame} onSwitchGame={onSwitchGame} compact />
         </div>
 
-        <div className="order-2 sm:order-3 flex items-center gap-2 shrink-0">
+        <div className="order-2 sm:order-3 flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setShowDiagnostics(true)}
+            className="min-h-[40px] px-2 sm:px-3 rounded-xl bg-slate-900/70 border border-cyan-500/30 hover:border-cyan-400/60 text-cyan-200 text-xs sm:text-sm font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <Activity className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-cyan-400" />
+            <span>Ping / Test</span>
+          </button>
           <button
             type="button"
             onClick={() => setShowRules(true)}
-            className="min-h-[40px] px-2.5 sm:px-3 rounded-xl bg-slate-900/70 border border-white/10 hover:border-cyan-400/40 text-slate-200 text-xs sm:text-sm font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+            className="min-h-[40px] px-2 sm:px-3 rounded-xl bg-slate-900/70 border border-white/10 hover:border-cyan-400/40 text-slate-200 text-xs sm:text-sm font-medium flex items-center gap-1 sm:gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
           >
-            <HelpCircle className="w-4 h-4 text-cyan-400" />
+            <HelpCircle className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-cyan-400" />
             <span>Rules</span>
           </button>
           <button
             type="button"
             onClick={onToggleMute}
             aria-label={muted ? 'Unmute sounds' : 'Mute sounds'}
-            className="min-h-[40px] min-w-[40px] rounded-xl bg-slate-900/70 border border-white/10 hover:border-cyan-400/40 text-slate-200 flex items-center justify-center transition-colors cursor-pointer"
+            className="min-h-[40px] min-w-[38px] sm:min-w-[40px] rounded-xl bg-slate-900/70 border border-white/10 hover:border-cyan-400/40 text-slate-200 flex items-center justify-center transition-colors cursor-pointer"
           >
             {muted ? <VolumeX className="w-4 h-4 text-slate-400" /> : <Volume2 className="w-4 h-4 text-emerald-400" />}
           </button>
@@ -1582,6 +1596,13 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
           </div>
         </div>
       )}
+      <NetworkDiagnosticsModal
+        open={showDiagnostics}
+        onClose={() => setShowDiagnostics(false)}
+        connectedPeersCount={connectedPeersCount}
+        roomRoster={roomRoster}
+        onMeasureLiveRoomPings={onMeasureLiveRoomPings}
+      />
     </div>
   );
 };
