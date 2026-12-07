@@ -1,0 +1,115 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Outfit", system-ui, -apple-system, sans-serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    background-color: #070b14;
+    color: #f1f5f9;
+    font-family: var(--font-sans);
+    -webkit-tap-highlight-color: transparent;
+    overscroll-behavior: none;
+  }
+
+  button,
+  [role="button"] {
+    touch-action: manipulation;
+  }
+}
+
+@keyframes handShake {
+  0%, 100% {
+    transform: translateY(0) rotate(0deg);
+  }
+  20% {
+    transform: translateY(-10px) rotate(-6deg);
+  }
+  40% {
+    transform: translateY(4px) rotate(4deg);
+  }
+  60% {
+    transform: translateY(-10px) rotate(-5deg);
+  }
+  80% {
+    transform: translateY(4px) rotate(3deg);
+  }
+}
+
+@keyframes handRevealPop {
+  0% {
+    transform: scale(0.75);
+    opacity: 0.4;
+  }
+  65% {
+    transform: scale(1.08);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes coinFlipSpin {
+  0% {
+    transform: rotateY(0deg) scale(1);
+  }
+  50% {
+    transform: rotateY(900deg) scale(1.18);
+  }
+  100% {
+    transform: rotateY(1800deg) scale(1);
+  }
+}
+
+@keyframes floatBubble {
+  0% {
+    opacity: 0;
+    transform: translateY(8px) scale(0.92);
+  }
+  15% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  85% {
+    opacity: 1;
+    transform: translateY(-4px) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-12px) scale(0.96);
+  }
+}
+
+.animate-hand-shake {
+  animation: handShake 0.55s cubic-bezier(0.36, 0.07, 0.19, 0.97) infinite;
+}
+
+.animate-hand-reveal {
+  animation: handRevealPop 0.28s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-coin-spin {
+  animation: coinFlipSpin 1.15s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-float-bubble {
+  animation: floatBubble 3.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Hide scrollbars cleanly for horizontal chips and ball strip */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+

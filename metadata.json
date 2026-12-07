@@ -1,0 +1,6 @@
+{
+  "name": "Hand Cricket Pro",
+  "description": "Real-time online 1v1 multiplayer and solo AI Hand Cricket game with WebRTC P2P sync, live chat, and synthesized stadium sound effects.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
