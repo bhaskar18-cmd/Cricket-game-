@@ -4,12 +4,16 @@ import {
   LudoColor,
   LudoLastEvent,
   LudoMatchState,
+  LudoMode,
   LudoPhase,
   LudoPlayerCount,
   LudoSeat,
   LudoTokensPerPlayer,
   RoomPlayer,
+  TeamId,
+  TeamPlayerSlot,
 } from '../types/game';
+import { buildTeamRosterPlayers } from './teamUtils';
 
 export const LUDO_COLORS_ORDER: LudoColor[] = ['red', 'green', 'yellow', 'blue'];
 
@@ -276,16 +280,72 @@ export function getTokenBoardCoord(
 
 export function createInitialLudoState(params: {
   mode: GameMode;
+  ludoMode?: LudoMode;
+  teamSlots?: TeamPlayerSlot[];
+  hostName?: string;
   aiDifficulty: AIDifficulty;
   playerCount: LudoPlayerCount;
   tokensPerPlayer: LudoTokensPerPlayer;
   roster: RoomPlayer[];
 }): LudoMatchState {
+  const ludoMode: LudoMode = params.ludoMode ?? 'ffa';
+
+  if (ludoMode === '2v2') {
+    const teamPlayers = buildTeamRosterPlayers({
+      mode: params.mode,
+      slots: params.teamSlots,
+      hostName: params.hostName || 'Host',
+    });
+    const colorMap: Array<{ color: LudoColor; team: TeamId; slotIndex: 0 | 1 }> = [
+      { color: 'red', team: 'A', slotIndex: 0 },
+      { color: 'green', team: 'B', slotIndex: 0 },
+      { color: 'yellow', team: 'A', slotIndex: 1 },
+      { color: 'blue', team: 'B', slotIndex: 1 },
+    ];
+    const seats: LudoSeat[] = colorMap.map(({ color, team, slotIndex }) => {
+      const rp = teamPlayers.find(
+        (p) => p.team === team && p.slotIndex === slotIndex
+      )!;
+      return {
+        color,
+        team,
+        playerId: rp.id,
+        name: rp.name,
+        isHost: rp.isHost,
+        isAI: rp.isAI,
+        tokens: new Array<number>(params.tokensPerPlayer).fill(-1),
+        finishedRank: null,
+      };
+    });
+
+    return {
+      mode: params.mode,
+      ludoMode: '2v2',
+      aiDifficulty: params.aiDifficulty,
+      playerCount: 4,
+      tokensPerPlayer: params.tokensPerPlayer,
+      seats,
+      currentTurnIndex: 0,
+      turnStep: 'ROLL',
+      diceValue: null,
+      diceSeq: 0,
+      consecutiveSixes: 0,
+      legalTokenIndices: [],
+      finishOrder: [],
+      winningTeam: null,
+      activeTurnOverridePlayerId: null,
+      aiTakeoverPlayerId: null,
+      phase: 'PLAYING',
+      lastEvent: null,
+      rematchReadyIds: [],
+    };
+  }
+
   const effectiveRoster =
     params.roster.length >= 2
       ? params.roster
       : buildRoomRoster(
-          [{ id: 'host', name: 'Player 1', isHost: true }],
+          [{ id: 'host', name: params.hostName || 'Player 1', isHost: true }],
           params.playerCount
         );
 
@@ -301,6 +361,7 @@ export function createInitialLudoState(params: {
 
   return {
     mode: params.mode,
+    ludoMode: 'ffa',
     aiDifficulty: params.aiDifficulty,
     playerCount: seats.length as LudoPlayerCount,
     tokensPerPlayer: params.tokensPerPlayer,
@@ -312,6 +373,9 @@ export function createInitialLudoState(params: {
     consecutiveSixes: 0,
     legalTokenIndices: [],
     finishOrder: [],
+    winningTeam: null,
+    activeTurnOverridePlayerId: null,
+    aiTakeoverPlayerId: null,
     phase: 'PLAYING',
     lastEvent: null,
     rematchReadyIds: [],
@@ -420,6 +484,8 @@ export function advanceLudoNoMoveTurn(state: LudoMatchState): LudoMatchState {
     diceValue: null,
     consecutiveSixes: 0,
     legalTokenIndices: [],
+    activeTurnOverridePlayerId: null,
+    aiTakeoverPlayerId: null,
   };
 }
 
@@ -462,6 +528,10 @@ export function applyLudoTokenMove(
           if (sIdx === state.currentTurnIndex) continue;
           const opp = nextSeats[sIdx];
           if (opp.finishedRank !== null) continue;
+          // In 2v2 Teams mode, teammates safely share squares without capturing each other
+          if (state.ludoMode === '2v2' && moverSeat.team && opp.team === moverSeat.team) {
+            continue;
+          }
           for (let t = 0; t < opp.tokens.length; t++) {
             const oppProg = opp.tokens[t];
             if (oppProg >= 0 && oppProg <= 50) {
@@ -489,7 +559,26 @@ export function applyLudoTokenMove(
   }
 
   let nextPhase: LudoPhase = state.phase;
-  if (nextFinishOrder.length >= nextSeats.length - 1) {
+  let winningTeam: TeamId | null = state.winningTeam ?? null;
+
+  if (state.ludoMode === '2v2') {
+    const teamADone = nextSeats
+      .filter((s) => s.team === 'A')
+      .every((s) => s.finishedRank !== null);
+    const teamBDone = nextSeats
+      .filter((s) => s.team === 'B')
+      .every((s) => s.finishedRank !== null);
+    if (teamADone || teamBDone) {
+      winningTeam = teamADone ? 'A' : 'B';
+      for (const s of nextSeats) {
+        if (s.finishedRank === null) {
+          nextFinishOrder.push(s.color);
+          s.finishedRank = nextFinishOrder.length;
+        }
+      }
+      nextPhase = 'MATCH_OVER';
+    }
+  } else if (nextFinishOrder.length >= nextSeats.length - 1) {
     // Auto-rank final unfinished player
     for (const s of nextSeats) {
       if (s.finishedRank === null) {
@@ -522,7 +611,10 @@ export function applyLudoTokenMove(
       color: moverSeat.color,
       diceValue: dice,
       tokenIndex,
-      message: `${moverSeat.name} finished in #${moverSeat.finishedRank} place!`,
+      message:
+        winningTeam !== null
+          ? `Team ${winningTeam} finished all tokens & wins!`
+          : `${moverSeat.name} finished in #${moverSeat.finishedRank} place!`,
     };
   } else if (capturedColor) {
     event = {
@@ -578,6 +670,15 @@ export function applyLudoTokenMove(
     consecutiveSixes: earnedBonusRoll && dice === 6 ? state.consecutiveSixes : 0,
     legalTokenIndices: [],
     finishOrder: nextFinishOrder,
+    winningTeam,
+    activeTurnOverridePlayerId:
+      earnedBonusRoll && nextTurnIndex === state.currentTurnIndex
+        ? state.activeTurnOverridePlayerId
+        : null,
+    aiTakeoverPlayerId:
+      earnedBonusRoll && nextTurnIndex === state.currentTurnIndex
+        ? state.aiTakeoverPlayerId
+        : null,
     phase: nextPhase,
     lastEvent: event,
   };
@@ -634,12 +735,15 @@ export function chooseAILudoMove(state: LudoMatchState): number | null {
         if (SAFE_TRACK_INDICES.has(targetTrack)) {
           score += 360;
         } else {
-          // Check capture opportunity
+          // Check capture opportunity (skip teammates in 2v2)
           let captures = 0;
           for (let sIdx = 0; sIdx < state.seats.length; sIdx++) {
             if (sIdx === state.currentTurnIndex) continue;
             const opp = state.seats[sIdx];
             if (opp.finishedRank !== null) continue;
+            if (state.ludoMode === '2v2' && seat.team && opp.team === seat.team) {
+              continue;
+            }
             for (const oppProg of opp.tokens) {
               if (oppProg >= 0 && oppProg <= 50) {
                 if (getTrackIndex(opp.color, oppProg) === targetTrack) {
@@ -668,6 +772,9 @@ export function chooseAILudoMove(state: LudoMatchState): number | null {
             if (sIdx === state.currentTurnIndex) continue;
             const opp = state.seats[sIdx];
             if (opp.finishedRank !== null) continue;
+            if (state.ludoMode === '2v2' && seat.team && opp.team === seat.team) {
+              continue;
+            }
             for (const oppProg of opp.tokens) {
               if (oppProg >= 0 && oppProg <= 50) {
                 const oppTrack = getTrackIndex(opp.color, oppProg);

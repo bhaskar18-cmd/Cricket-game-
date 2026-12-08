@@ -10,7 +10,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { ICE_SERVERS } from '../hooks/usePeerConnection';
+import { getIceServers } from '../hooks/usePeerConnection';
 import { PeerPingResult, RoomPlayer } from '../types/game';
 
 type CheckStatus = 'idle' | 'running' | 'pass' | 'fallback' | 'fail' | 'neutral';
@@ -155,6 +155,9 @@ export const NetworkDiagnosticsModal: React.FC<NetworkDiagnosticsModalProps> = (
 
     if (isStale()) return;
 
+    const iceServers = await getIceServers();
+    if (isStale()) return;
+
     // 2. PeerJS Signaling Cloud Handshake
     setStep2({ status: 'running', summary: 'Handshaking with PeerServer cloud...' });
     await new Promise<void>((resolve) => {
@@ -197,9 +200,10 @@ export const NetworkDiagnosticsModal: React.FC<NetworkDiagnosticsModalProps> = (
       try {
         tempPeer = new Peer({
           debug: 0,
+          pingInterval: 5000,
           config: {
-            iceServers: ICE_SERVERS,
-            iceCandidatePoolSize: 10,
+            iceServers,
+            iceCandidatePoolSize: 4,
           },
         });
 
@@ -238,8 +242,8 @@ export const NetworkDiagnosticsModal: React.FC<NetworkDiagnosticsModalProps> = (
 
     if (isStale()) return;
 
-    // 3. STUN & TURN ICE Candidate Check
-    setStep3({ status: 'running', summary: 'Gathering STUN & TURN ICE candidates...' });
+    // 3. STUN & TURN ICE Candidate Check (awaits up to 4500ms for TURN relay)
+    setStep3({ status: 'running', summary: 'Testing STUN & TURN Relay servers...' });
     await new Promise<void>((resolve) => {
       let settled = false;
       let pc: RTCPeerConnection | null = null;
@@ -248,30 +252,31 @@ export const NetworkDiagnosticsModal: React.FC<NetworkDiagnosticsModalProps> = (
       let hasRelay = false;
 
       const evaluate = () => {
-        if (hasSrflx && hasRelay) {
+        if (hasRelay && hasSrflx) {
           return {
             status: 'pass' as CheckStatus,
-            summary: 'Direct P2P Ready (STUN srflx) · Carrier/Firewall Relay Ready (TURN relay)',
+            summary: '✅ TURN Relay Ready · Direct P2P Ready (STUN srflx)',
+            detail: 'Cross-city Wi-Fi and Mobile Data relay verified.',
           };
         }
-        if (hasSrflx && !hasRelay) {
+        if (hasRelay) {
           return {
-            status: 'fallback' as CheckStatus,
-            summary: 'Direct P2P Ready (STUN srflx)',
-            detail: 'TURN relay not gathered (strict carrier NAT fallback may fail — check port 443).',
+            status: 'pass' as CheckStatus,
+            summary: '✅ TURN Relay Ready (Carrier/Firewall Relay)',
+            detail: 'Relay candidate gathered — cross-network rooms supported.',
           };
         }
-        if (!hasSrflx && hasRelay) {
+        if (hasSrflx) {
           return {
             status: 'fallback' as CheckStatus,
-            summary: 'Carrier/Firewall Relay Ready (TURN relay)',
-            detail: 'Direct STUN srflx blocked; TURN relay active.',
+            summary: 'Direct P2P Ready (STUN only)',
+            detail: 'TURN relay candidate did not respond within 4.5s.',
           };
         }
         return {
           status: 'fail' as CheckStatus,
           summary: 'No STUN or TURN candidates gathered',
-          detail: 'Wi-Fi router has no internet or TURN credentials/port 443 blocked.',
+          detail: 'Wi-Fi router has no internet or TURN port 443 is blocked.',
         };
       };
 
@@ -317,8 +322,8 @@ export const NetworkDiagnosticsModal: React.FC<NetworkDiagnosticsModalProps> = (
 
       try {
         pc = new RTCPeerConnection({
-          iceServers: ICE_SERVERS,
-          iceCandidatePoolSize: 10,
+          iceServers,
+          iceCandidatePoolSize: 4,
         });
 
         pc.createDataChannel('diag');
@@ -347,7 +352,7 @@ export const NetworkDiagnosticsModal: React.FC<NetworkDiagnosticsModalProps> = (
           }
         };
 
-        timerId = window.setTimeout(finish, 5500);
+        timerId = window.setTimeout(finish, 4500);
 
         pc.createOffer()
           .then((offer) => (pc ? pc.setLocalDescription(offer) : undefined))

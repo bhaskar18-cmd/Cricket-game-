@@ -23,11 +23,20 @@ import {
   PlayerSide,
 } from '../types/game';
 import { chooseAIDotsMove } from '../utils/dotsEngine';
+import {
+  getLocalTeamSide,
+  getPlayerAtTurnSlot,
+  hasHumanOnTeam,
+} from '../utils/teamUtils';
 import { GameSwitcherBar } from './GameSwitcherBar';
+import { TeamTurnBanner } from './TeamTurnBanner';
 
 interface DotsBoxesArenaProps {
   match: DotsMatchState;
   localSide: PlayerSide;
+  localPlayerId?: string;
+  isRoomHost?: boolean;
+  askPending?: boolean;
   connectionStatus: ConnectionStatus;
   muted: boolean;
   onToggleMute: () => void;
@@ -36,6 +45,8 @@ interface DotsBoxesArenaProps {
   onSwitchGame: (game: ActiveGame) => void;
   onDrawLine: (orientation: DotsLineOrientation, index: number, side: PlayerSide) => void;
   onRematch: () => void;
+  onAskForTurn?: () => void;
+  onPlayAITurn?: () => void;
   // Shared live chat
   messages: ChatMessage[];
   unreadCount: number;
@@ -79,6 +90,9 @@ function pointToSegmentDist(
 export const DotsBoxesArena: React.FC<DotsBoxesArenaProps> = ({
   match,
   localSide,
+  localPlayerId,
+  isRoomHost,
+  askPending = false,
   connectionStatus,
   muted,
   onToggleMute,
@@ -87,6 +101,8 @@ export const DotsBoxesArena: React.FC<DotsBoxesArenaProps> = ({
   onSwitchGame,
   onDrawLine,
   onRematch,
+  onAskForTurn,
+  onPlayAITurn,
   messages,
   unreadCount,
   floatingBubble,
@@ -106,14 +122,43 @@ export const DotsBoxesArena: React.FC<DotsBoxesArenaProps> = ({
   matchRef.current = match;
 
   const isOnline = match.mode === 'online';
-  const opponentName = localSide === 'host' ? match.guestName : match.hostName;
-  const localName = localSide === 'host' ? match.hostName : match.guestName;
-  const localScore = localSide === 'host' ? match.hostScore : match.guestScore;
-  const opponentScore = localSide === 'host' ? match.guestScore : match.hostScore;
-  const localStamp = localSide === 'host' ? match.hostStamp : match.guestStamp;
-  const opponentStamp = localSide === 'host' ? match.guestStamp : match.hostStamp;
+  const myId = localPlayerId || (localSide === 'host' ? 'host' : 'guest');
+  const isAuthority = match.mode === 'solo' || (isRoomHost ?? localSide === 'host');
+  const is2v2 = match.teamMode === '2v2' && Boolean(match.teamPlayers);
+  const effectiveSide = getLocalTeamSide(match.teamMode, match.teamPlayers, myId, localSide);
+  const opponentName = effectiveSide === 'host' ? match.guestName : match.hostName;
+  const localName = effectiveSide === 'host' ? match.hostName : match.guestName;
+  const localScore = effectiveSide === 'host' ? match.hostScore : match.guestScore;
+  const opponentScore = effectiveSide === 'host' ? match.guestScore : match.hostScore;
+  const localStamp = effectiveSide === 'host' ? match.hostStamp : match.guestStamp;
+  const opponentStamp = effectiveSide === 'host' ? match.guestStamp : match.hostStamp;
 
-  const isMyTurn = match.phase === 'PLAYING' && match.turnSide === localSide;
+  const activePlayer = is2v2
+    ? match.teamPlayers?.find((p) => p.id === match.activeTurnPlayerId) ??
+      getPlayerAtTurnSlot(match.teamPlayers, match.turnSlotIndex)
+    : undefined;
+  const isMyTeamsTurn = match.phase === 'PLAYING' && match.turnSide === effectiveSide;
+  const isTakeoverActive =
+    is2v2 &&
+    isMyTeamsTurn &&
+    Boolean(activePlayer?.isAI) &&
+    match.aiTakeoverPlayerId === myId;
+  const isMyTurn =
+    match.phase === 'PLAYING' &&
+    (is2v2
+      ? (match.activeTurnPlayerId === myId && !activePlayer?.isAI) || isTakeoverActive
+      : match.turnSide === effectiveSide);
+  const isPartnerTurn =
+    is2v2 &&
+    isMyTeamsTurn &&
+    Boolean(activePlayer && !activePlayer.isAI && activePlayer.id !== myId) &&
+    !match.aiTakeoverPlayerId;
+  const isAITeammateTurn =
+    is2v2 &&
+    isMyTeamsTurn &&
+    Boolean(activePlayer?.isAI) &&
+    !match.aiTakeoverPlayerId;
+
   const totalBoxes = match.gridSize * match.gridSize;
   const boxesRemaining = totalBoxes - (match.hostScore + match.guestScore);
   const cell = (VIEW_SIZE - PAD * 2) / match.gridSize;
@@ -153,9 +198,34 @@ export const DotsBoxesArena: React.FC<DotsBoxesArenaProps> = ({
     }
   }, [isMyTurn]);
 
-  // Solo AI Turn Driver (automatically chains bonus turns)
+  // Smart AI Turn Driver (Solo 1v1 + Universal 2v2 AI seats on Host/Solo)
   useEffect(() => {
-    if (match.mode !== 'solo' || match.phase !== 'PLAYING' || match.turnSide !== 'guest') {
+    if (match.phase !== 'PLAYING') return;
+
+    if (is2v2) {
+      if (!isAuthority || !activePlayer?.isAI || match.aiTakeoverPlayerId) {
+        return;
+      }
+      const hasPartner = hasHumanOnTeam(match.teamPlayers, activePlayer.team);
+      const delay = match.bonusTurn ? 420 : hasPartner ? 2000 : 540;
+
+      const timer = window.setTimeout(() => {
+        const latest = matchRef.current;
+        if (latest.phase !== 'PLAYING' || latest.aiTakeoverPlayerId) return;
+        const currActive =
+          latest.teamPlayers?.find((p) => p.id === latest.activeTurnPlayerId) ??
+          getPlayerAtTurnSlot(latest.teamPlayers, latest.turnSlotIndex);
+        if (!currActive?.isAI) return;
+        const move = chooseAIDotsMove(latest);
+        if (move) {
+          onDrawLine(move.orientation, move.index, latest.turnSide);
+        }
+      }, delay);
+
+      return () => window.clearTimeout(timer);
+    }
+
+    if (match.mode !== 'solo' || match.turnSide !== 'guest') {
       return;
     }
 
@@ -170,7 +240,20 @@ export const DotsBoxesArena: React.FC<DotsBoxesArenaProps> = ({
     }, delay);
 
     return () => window.clearTimeout(timer);
-  }, [match.mode, match.phase, match.turnSide, match.totalMoves, match.bonusTurn, onDrawLine]);
+  }, [
+    match.mode,
+    match.phase,
+    match.turnSide,
+    match.totalMoves,
+    match.bonusTurn,
+    match.turnSlotIndex,
+    match.aiTakeoverPlayerId,
+    match.teamPlayers,
+    is2v2,
+    isAuthority,
+    activePlayer,
+    onDrawLine,
+  ]);
 
   // Convert pointer event to SVG logical coords (0..VIEW_SIZE)
   const clientToSvg = useCallback((clientX: number, clientY: number) => {
@@ -328,7 +411,7 @@ export const DotsBoxesArena: React.FC<DotsBoxesArenaProps> = ({
     if (!isMyTurn || e.type === 'pointercancel') return;
 
     if (swiped) {
-      onDrawLine(swiped.orientation, swiped.index, localSide);
+      onDrawLine(swiped.orientation, swiped.index, effectiveSide);
       return;
     }
 
@@ -337,7 +420,7 @@ export const DotsBoxesArena: React.FC<DotsBoxesArenaProps> = ({
       const { x, y } = clientToSvg(e.clientX, e.clientY);
       const tapped = findNearestUndrawnLine(x, y);
       if (tapped) {
-        onDrawLine(tapped.orientation, tapped.index, localSide);
+        onDrawLine(tapped.orientation, tapped.index, effectiveSide);
       }
     }
   };
@@ -350,12 +433,24 @@ export const DotsBoxesArena: React.FC<DotsBoxesArenaProps> = ({
     setChatDraft('');
   };
 
-  const localRematchReady =
-    localSide === 'host' ? match.hostRematchReady : match.guestRematchReady;
-  const opponentRematchReady =
-    localSide === 'host' ? match.guestRematchReady : match.hostRematchReady;
+  const humanPlayersCount = is2v2
+    ? (match.teamPlayers?.filter((p) => !p.isAI).length ?? 1)
+    : 2;
+  const readyCount = is2v2
+    ? (match.rematchReadyIds?.length ?? 0)
+    : (match.hostRematchReady ? 1 : 0) + (match.guestRematchReady ? 1 : 0);
+  const localRematchReady = is2v2
+    ? Boolean(match.rematchReadyIds?.includes(myId))
+    : effectiveSide === 'host'
+      ? match.hostRematchReady
+      : match.guestRematchReady;
+  const opponentRematchReady = is2v2
+    ? readyCount > 0 && !localRematchReady
+    : effectiveSide === 'host'
+      ? match.guestRematchReady
+      : match.hostRematchReady;
   const isTie = match.winnerSide === 'TIE';
-  const didLocalWin = match.winnerSide === localSide;
+  const didLocalWin = match.winnerSide === effectiveSide;
 
   const n = match.gridSize;
   const lastMove = match.lastMove;
@@ -432,7 +527,7 @@ export const DotsBoxesArena: React.FC<DotsBoxesArenaProps> = ({
               <div className="flex items-center gap-2 min-w-0">
                 <span
                   className={`px-1.5 py-0.5 rounded-md font-mono text-[10px] font-bold shrink-0 ${
-                    localSide === 'host'
+                    effectiveSide === 'host'
                       ? 'bg-cyan-500/20 border border-cyan-400/40 text-cyan-300'
                       : 'bg-emerald-500/20 border border-emerald-400/40 text-emerald-300'
                   }`}
@@ -445,11 +540,11 @@ export const DotsBoxesArena: React.FC<DotsBoxesArenaProps> = ({
               </div>
 
               <div className="px-3 py-0.5 rounded-lg bg-slate-950/80 border border-white/10 font-mono text-base sm:text-lg font-extrabold text-white tabular-nums shrink-0">
-                <span className={localSide === 'host' ? 'text-cyan-300' : 'text-emerald-300'}>
+                <span className={effectiveSide === 'host' ? 'text-cyan-300' : 'text-emerald-300'}>
                   {localScore}
                 </span>
                 <span className="text-slate-500 mx-1.5">-</span>
-                <span className={localSide === 'host' ? 'text-emerald-300' : 'text-cyan-300'}>
+                <span className={effectiveSide === 'host' ? 'text-emerald-300' : 'text-cyan-300'}>
                   {opponentScore}
                 </span>
               </div>
@@ -460,7 +555,7 @@ export const DotsBoxesArena: React.FC<DotsBoxesArenaProps> = ({
                 </span>
                 <span
                   className={`px-1.5 py-0.5 rounded-md font-mono text-[10px] font-bold shrink-0 ${
-                    localSide === 'host'
+                    effectiveSide === 'host'
                       ? 'bg-emerald-500/20 border border-emerald-400/40 text-emerald-300'
                       : 'bg-cyan-500/20 border border-cyan-400/40 text-cyan-300'
                   }`}
@@ -473,7 +568,7 @@ export const DotsBoxesArena: React.FC<DotsBoxesArenaProps> = ({
             {/* Turn + Bonus Turn + Grid Status */}
             <div className="flex items-center justify-between gap-2 text-[11px] pt-1 border-t border-white/8">
               <span className="text-slate-400 font-mono tabular-nums">
-                {n}×{n} Grid · {boxesRemaining} left
+                {n}×{n} Grid · {boxesRemaining} left{is2v2 ? ' · 2v2' : ''}
               </span>
 
               <div className="flex items-center gap-1.5 min-w-0">
@@ -485,7 +580,9 @@ export const DotsBoxesArena: React.FC<DotsBoxesArenaProps> = ({
                   >
                     {isMyTurn
                       ? 'Your Turn — Tap or swipe a line'
-                      : `${opponentName}'s Turn...`}
+                      : is2v2 && activePlayer
+                        ? `${activePlayer.name}'s Turn...`
+                        : `${opponentName}'s Turn...`}
                   </span>
                 ) : (
                   <span className="font-bold text-amber-300">Board Complete</span>
@@ -499,6 +596,20 @@ export const DotsBoxesArena: React.FC<DotsBoxesArenaProps> = ({
                 )}
               </div>
             </div>
+
+            {is2v2 && match.phase === 'PLAYING' && activePlayer && (
+              <TeamTurnBanner
+                roleLabel="Turn"
+                activePlayerName={activePlayer.name}
+                isMyTurn={isMyTurn && !isTakeoverActive}
+                isPartnerTurn={isPartnerTurn}
+                isAITeammateTurn={isAITeammateTurn}
+                isTakeoverActive={isTakeoverActive}
+                onAskForTurn={onAskForTurn}
+                onPlayAITurn={onPlayAITurn}
+                askPending={askPending}
+              />
+            )}
 
             {isOnline && connectionStatus !== 'connected' && (
               <div className="flex items-center justify-between gap-2 rounded-lg bg-rose-500/15 border border-rose-400/35 px-2.5 py-1 text-[11px] text-rose-200">
@@ -620,12 +731,12 @@ export const DotsBoxesArena: React.FC<DotsBoxesArenaProps> = ({
                   );
                 }
 
-                const effectiveSide = owner ?? localSide;
+                const lineSide = owner ?? effectiveSide;
                 const strokeColor = isPreview
-                  ? effectiveSide === 'host'
+                  ? lineSide === 'host'
                     ? 'rgba(34, 211, 238, 0.75)'
                     : 'rgba(52, 211, 153, 0.75)'
-                  : effectiveSide === 'host'
+                  : lineSide === 'host'
                     ? '#22D3EE'
                     : '#34D399';
 
@@ -637,7 +748,7 @@ export const DotsBoxesArena: React.FC<DotsBoxesArenaProps> = ({
                         y1={y1}
                         x2={x2}
                         y2={y1}
-                        stroke={effectiveSide === 'host' ? 'rgba(34, 211, 238, 0.45)' : 'rgba(52, 211, 153, 0.45)'}
+                        stroke={lineSide === 'host' ? 'rgba(34, 211, 238, 0.45)' : 'rgba(52, 211, 153, 0.45)'}
                         strokeWidth={lineWidth * 2.2}
                         strokeLinecap="round"
                       />
@@ -691,12 +802,12 @@ export const DotsBoxesArena: React.FC<DotsBoxesArenaProps> = ({
                   );
                 }
 
-                const effectiveSide = owner ?? localSide;
+                const lineSide = owner ?? effectiveSide;
                 const strokeColor = isPreview
-                  ? effectiveSide === 'host'
+                  ? lineSide === 'host'
                     ? 'rgba(34, 211, 238, 0.75)'
                     : 'rgba(52, 211, 153, 0.75)'
-                  : effectiveSide === 'host'
+                  : lineSide === 'host'
                     ? '#22D3EE'
                     : '#34D399';
 
@@ -708,7 +819,7 @@ export const DotsBoxesArena: React.FC<DotsBoxesArenaProps> = ({
                         y1={y1}
                         x2={x1}
                         y2={y2}
-                        stroke={effectiveSide === 'host' ? 'rgba(34, 211, 238, 0.45)' : 'rgba(52, 211, 153, 0.45)'}
+                        stroke={lineSide === 'host' ? 'rgba(34, 211, 238, 0.45)' : 'rgba(52, 211, 153, 0.45)'}
                         strokeWidth={lineWidth * 2.2}
                         strokeLinecap="round"
                       />
@@ -785,18 +896,22 @@ export const DotsBoxesArena: React.FC<DotsBoxesArenaProps> = ({
 
               {recentTwoMessages.length > 0 && (
                 <div className="px-1 flex flex-col gap-0.5 max-h-[34px] overflow-hidden">
-                  {recentTwoMessages.map((m) => (
-                    <p key={m.id} className="text-[11px] text-slate-300 truncate leading-tight">
-                      <span
-                        className={`font-semibold ${
-                          m.senderSide === localSide ? 'text-cyan-300' : 'text-emerald-300'
-                        }`}
-                      >
-                        {m.senderSide === localSide ? 'You' : m.senderName}:
-                      </span>{' '}
-                      {m.text}
-                    </p>
-                  ))}
+                  {recentTwoMessages.map((m) => {
+                    const isMine =
+                      m.senderId && myId ? m.senderId === myId : m.senderSide === localSide;
+                    return (
+                      <p key={m.id} className="text-[11px] text-slate-300 truncate leading-tight">
+                        <span
+                          className={`font-semibold ${
+                            isMine ? 'text-cyan-300' : 'text-emerald-300'
+                          }`}
+                        >
+                          {isMine ? 'You' : m.senderName}:
+                        </span>{' '}
+                        {m.text}
+                      </p>
+                    );
+                  })}
                 </div>
               )}
 
@@ -829,7 +944,7 @@ export const DotsBoxesArena: React.FC<DotsBoxesArenaProps> = ({
               <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between shrink-0">
                 <div>
                   <h3 className="font-display text-base font-bold text-white">Live Match Chat</h3>
-                  <p className="text-xs text-slate-400">Shared across all 3 games</p>
+                  <p className="text-xs text-slate-400">Shared across all 5 games</p>
                 </div>
                 <MessageSquare className="w-4 h-4 text-emerald-400" />
               </div>
@@ -841,7 +956,8 @@ export const DotsBoxesArena: React.FC<DotsBoxesArenaProps> = ({
                   </p>
                 ) : (
                   messages.map((msg) => {
-                    const isMine = msg.senderSide === localSide;
+                    const isMine =
+                      msg.senderId && myId ? msg.senderId === myId : msg.senderSide === localSide;
                     const time = new Date(msg.timestamp).toLocaleTimeString([], {
                       hour: '2-digit',
                       minute: '2-digit',
@@ -979,7 +1095,11 @@ export const DotsBoxesArena: React.FC<DotsBoxesArenaProps> = ({
               >
                 <RotateCcw className="w-4 h-4" />
                 <span>
-                  {isOnline && localRematchReady ? 'Waiting for Opponent...' : 'Play Again (Rematch)'}
+                  {isOnline && localRematchReady
+                    ? is2v2
+                      ? `Waiting for Players (${readyCount}/${humanPlayersCount})`
+                      : 'Waiting for Opponent...'
+                    : 'Play Again (Rematch)'}
                 </span>
               </button>
 

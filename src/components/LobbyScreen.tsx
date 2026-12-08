@@ -27,6 +27,9 @@ import {
   CricketTeamId,
   CricketTeamMode,
   DotsGridSize,
+  GameTeamMode,
+  JoinStage,
+  LudoMode,
   LudoPlayerCount,
   LudoTokensPerPlayer,
   MatchFormat,
@@ -57,6 +60,7 @@ interface LobbyScreenProps {
   joinCodeInput: string;
   setJoinCodeInput: (val: string) => void;
   connectionStatus: ConnectionStatus;
+  joinStage: JoinStage;
   connectionError: string | null;
   opponentName: string | null;
   connectedPeersCount: number;
@@ -64,6 +68,14 @@ interface LobbyScreenProps {
   localPlayerId: string;
   cricketTeamMode: CricketTeamMode;
   onChangeCricketTeamMode: (mode: CricketTeamMode) => void;
+  soccerTeamMode: GameTeamMode;
+  onChangeSoccerTeamMode: (mode: GameTeamMode) => void;
+  dotsTeamMode: GameTeamMode;
+  onChangeDotsTeamMode: (mode: GameTeamMode) => void;
+  bricksTeamMode: GameTeamMode;
+  onChangeBricksTeamMode: (mode: GameTeamMode) => void;
+  ludoMode: LudoMode;
+  onChangeLudoMode: (mode: LudoMode) => void;
   cricketSlots: CricketLobbySlot[];
   onTapCricketSlot: (team: CricketTeamId, slotIndex: 0 | 1) => void;
   pendingSwapRequest: CricketSwapRequest | null;
@@ -112,6 +124,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   joinCodeInput,
   setJoinCodeInput,
   connectionStatus,
+  joinStage,
   connectionError,
   opponentName,
   connectedPeersCount,
@@ -119,6 +132,14 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   localPlayerId,
   cricketTeamMode,
   onChangeCricketTeamMode,
+  soccerTeamMode,
+  onChangeSoccerTeamMode,
+  dotsTeamMode,
+  onChangeDotsTeamMode,
+  bricksTeamMode,
+  onChangeBricksTeamMode,
+  ludoMode,
+  onChangeLudoMode,
   cricketSlots,
   onTapCricketSlot,
   pendingSwapRequest,
@@ -158,6 +179,77 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   const [sharedFeedback, setSharedFeedback] = useState<string | null>(null);
   const [showRules, setShowRules] = useState(false);
   const [showDiagnostics, setShowDiagnostics] = useState(false);
+
+  const isCurrentGame2v2 =
+    activeGame === 'cricket'
+      ? cricketTeamMode === '2v2'
+      : activeGame === 'soccer'
+        ? soccerTeamMode === '2v2'
+        : activeGame === 'dots'
+          ? dotsTeamMode === '2v2'
+          : activeGame === 'bricks'
+            ? bricksTeamMode === '2v2'
+            : ludoMode === '2v2';
+
+  const joinProgressLabel =
+    connectionStatus === 'connected'
+      ? joinStage === 'syncing'
+        ? '3/3 Syncing Room Roster...'
+        : `Connected to ${opponentName || 'Host'} — Waiting for Host to start...`
+      : connectionStatus === 'disconnected'
+        ? 'Disconnected'
+        : connectionStatus === 'reconnecting'
+          ? 'Reconnecting across network...'
+          : joinStage === 'signaling'
+            ? '1/3 Connecting to Signaling Cloud...'
+            : joinStage === 'ice'
+              ? '2/3 Linking via STUN/TURN...'
+              : joinStage === 'syncing'
+                ? '3/3 Syncing Room Roster...'
+                : 'Connecting to Host...';
+
+  const renderTeamModeSelector = (
+    value: GameTeamMode,
+    onChange: (mode: GameTeamMode) => void,
+    variant: 'online' | 'solo'
+  ) => (
+    <div>
+      <p className="text-xs font-medium text-slate-400 mb-2">Team Mode</p>
+      <div
+        className={`grid grid-cols-2 gap-2 p-1 rounded-xl border border-white/10 ${
+          variant === 'online' ? 'bg-slate-900/90' : 'bg-slate-950/70'
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => onChange('1v1')}
+          className={`min-h-[42px] px-2 rounded-lg text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
+            value === '1v1'
+              ? 'bg-cyan-500/20 border border-cyan-400/50 text-cyan-200'
+              : 'text-slate-400 hover:text-white border border-transparent'
+          }`}
+        >
+          1v1 Duel
+        </button>
+        <button
+          type="button"
+          onClick={() => onChange('2v2')}
+          className={`min-h-[42px] px-2 rounded-lg text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
+            value === '2v2'
+              ? 'bg-emerald-500/20 border border-emerald-400/50 text-emerald-200'
+              : 'text-slate-400 hover:text-white border border-transparent'
+          }`}
+        >
+          2v2 Teams
+        </button>
+      </div>
+      {variant === 'solo' && value === '2v2' && (
+        <p className="text-[11px] text-cyan-300 mt-1.5 px-1">
+          {playerName || 'You'} + AI Partner vs. AI Bot 1 + AI Bot 2
+        </p>
+      )}
+    </div>
+  );
 
   const renderCricketTeamSlots = (interactive: boolean) => {
     const teams: CricketTeamId[] = ['A', 'B'];
@@ -199,7 +291,11 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                       isTeamA ? 'text-cyan-300' : 'text-emerald-300'
                     }`}
                   >
-                    Team {team}
+                    {activeGame === 'ludo'
+                      ? isTeamA
+                        ? 'Team A (Red & Yellow)'
+                        : 'Team B (Green & Blue)'
+                      : `Team ${team}`}
                   </span>
                   <span className="text-[10px] text-slate-400">2 Players</span>
                 </div>
@@ -207,6 +303,16 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                   const slot = teamSlots.find((s) => s.slotIndex === slotIdx);
                   const isOccupied = Boolean(slot?.playerId);
                   const isMe = Boolean(slot?.playerId && slot.playerId === localPlayerId);
+                  const ludoTag =
+                    activeGame === 'ludo'
+                      ? isTeamA
+                        ? slotIdx === 0
+                          ? 'Red'
+                          : 'Yellow'
+                        : slotIdx === 0
+                          ? 'Green'
+                          : 'Blue'
+                      : null;
                   return (
                     <button
                       key={`${team}-${slotIdx}`}
@@ -222,6 +328,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                       } disabled:opacity-90`}
                     >
                       <span className="text-xs font-semibold truncate">
+                        {ludoTag ? `[${ludoTag}] ` : ''}
                         {isOccupied ? slot?.playerName : 'Empty (AI Bot)'}
                       </span>
                       <span
@@ -433,22 +540,24 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                     <Users className="w-4 h-4" />
                     <span>
                       {activeGame === 'ludo'
-                        ? 'Online 2–4P Ludo & Group Chat'
-                        : activeGame === 'cricket' && cricketTeamMode === '2v2'
-                          ? 'Online 2v2 Team Cricket & Group Chat'
+                        ? ludoMode === '2v2'
+                          ? 'Online 2v2 Team Ludo & Chat'
+                          : 'Online 2–4P Ludo & Group Chat'
+                        : isCurrentGame2v2
+                          ? 'Online 2v2 Teams & Group Chat'
                           : 'Online 1v1 Multiplayer'}
                     </span>
                   </div>
                   <h2 className="font-display text-2xl font-bold text-white mt-1">
-                    {activeGame === 'ludo' || (activeGame === 'cricket' && cricketTeamMode === '2v2')
+                    {activeGame === 'ludo' || isCurrentGame2v2
                       ? 'Play With Friends'
                       : 'Play With a Friend'}
                   </h2>
                   <p className="text-sm text-slate-300 mt-1 leading-relaxed">
-                    {activeGame === 'ludo'
-                      ? 'Up to 4 friends can join your 5-letter room—empty Ludo seats auto-fill with AI Bots.'
-                      : activeGame === 'cricket' && cricketTeamMode === '2v2'
-                        ? 'Up to 4 friends can join Team A vs Team B—empty team slots auto-fill with AI Bots.'
+                    {isCurrentGame2v2
+                      ? 'Up to 4 friends can join Team A vs Team B—empty team slots auto-fill with AI Bots.'
+                      : activeGame === 'ludo'
+                        ? 'Up to 4 friends can join your 5-letter room—empty Ludo seats auto-fill with AI Bots.'
                         : 'Create a private 5-letter room or join a friend over real-time P2P with live chat.'}
                   </p>
                 </div>
@@ -653,54 +762,64 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                       )}
                     </div>
                   ) : activeGame === 'soccer' ? (
-                    <div>
-                      <p className="text-xs font-medium text-slate-400 mb-2">
-                        Flick Soccer Match Target
-                      </p>
-                      <div className="grid grid-cols-2 gap-2">
-                        {([3, 5] as SoccerTargetGoals[]).map((g) => (
-                          <button
-                            key={g}
-                            type="button"
-                            onClick={() => onChangeSoccerGoals(g)}
-                            className={`min-h-[44px] rounded-xl text-xs sm:text-sm font-semibold border transition-all cursor-pointer ${
-                              soccerTargetGoals === g
-                                ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
-                                : 'bg-slate-900/70 border-white/10 text-slate-300 hover:border-white/25'
-                            }`}
-                          >
-                            First to {g} Goals
-                          </button>
-                        ))}
+                    <div className="flex flex-col gap-3">
+                      {renderTeamModeSelector(soccerTeamMode, onChangeSoccerTeamMode, 'online')}
+                      {soccerTeamMode === '2v2' && renderCricketTeamSlots(true)}
+                      <div>
+                        <p className="text-xs font-medium text-slate-400 mb-2">
+                          Flick Soccer Match Target
+                        </p>
+                        <div className="grid grid-cols-2 gap-2">
+                          {([3, 5] as SoccerTargetGoals[]).map((g) => (
+                            <button
+                              key={g}
+                              type="button"
+                              onClick={() => onChangeSoccerGoals(g)}
+                              className={`min-h-[44px] rounded-xl text-xs sm:text-sm font-semibold border transition-all cursor-pointer ${
+                                soccerTargetGoals === g
+                                  ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                                  : 'bg-slate-900/70 border-white/10 text-slate-300 hover:border-white/25'
+                              }`}
+                            >
+                              First to {g} Goals
+                            </button>
+                          ))}
+                        </div>
                       </div>
                     </div>
                   ) : activeGame === 'dots' ? (
-                    <div>
-                      <p className="text-xs font-medium text-slate-400 mb-2">
-                        Dots &amp; Boxes Grid Size (Boxes)
-                      </p>
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                        {([5, 7, 8, 10] as DotsGridSize[]).map((size) => (
-                          <button
-                            key={size}
-                            type="button"
-                            onClick={() => onChangeDotsGridSize(size)}
-                            className={`min-h-[46px] px-2 rounded-xl text-xs font-semibold border transition-all cursor-pointer flex flex-col items-center justify-center ${
-                              dotsGridSize === size
-                                ? 'bg-sky-500/20 border-sky-400 text-sky-200 shadow-[0_0_16px_rgba(56,189,248,0.16)]'
-                                : 'bg-slate-900/70 border-white/10 text-slate-300 hover:border-white/25'
-                            }`}
-                          >
-                            <span>{size}×{size}</span>
-                            <span className="text-[10px] text-slate-400 font-normal">
-                              {size * size} sq
-                            </span>
-                          </button>
-                        ))}
+                    <div className="flex flex-col gap-3">
+                      {renderTeamModeSelector(dotsTeamMode, onChangeDotsTeamMode, 'online')}
+                      {dotsTeamMode === '2v2' && renderCricketTeamSlots(true)}
+                      <div>
+                        <p className="text-xs font-medium text-slate-400 mb-2">
+                          Dots &amp; Boxes Grid Size (Boxes)
+                        </p>
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                          {([5, 7, 8, 10] as DotsGridSize[]).map((size) => (
+                            <button
+                              key={size}
+                              type="button"
+                              onClick={() => onChangeDotsGridSize(size)}
+                              className={`min-h-[46px] px-2 rounded-xl text-xs font-semibold border transition-all cursor-pointer flex flex-col items-center justify-center ${
+                                dotsGridSize === size
+                                  ? 'bg-sky-500/20 border-sky-400 text-sky-200 shadow-[0_0_16px_rgba(56,189,248,0.16)]'
+                                  : 'bg-slate-900/70 border-white/10 text-slate-300 hover:border-white/25'
+                              }`}
+                            >
+                              <span>{size}×{size}</span>
+                              <span className="text-[10px] text-slate-400 font-normal">
+                                {size * size} sq
+                              </span>
+                            </button>
+                          ))}
+                        </div>
                       </div>
                     </div>
                   ) : activeGame === 'bricks' ? (
                     <div className="flex flex-col gap-3">
+                      {renderTeamModeSelector(bricksTeamMode, onChangeBricksTeamMode, 'online')}
+                      {bricksTeamMode === '2v2' && renderCricketTeamSlots(true)}
                       <div>
                         <p className="text-xs font-medium text-slate-400 mb-2">
                           Word Length (Hidden Bricks)
@@ -755,30 +874,62 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                   ) : (
                     <div className="flex flex-col gap-3">
                       <div>
-                        <p className="text-xs font-medium text-slate-400 mb-2">
-                          Ludo Player Count (Empty Seats Auto-Fill AI Bots)
-                        </p>
-                        <div className="grid grid-cols-3 gap-2">
-                          {([2, 3, 4] as LudoPlayerCount[]).map((count) => {
-                            const disabled = count < Math.min(4, 1 + connectedPeersCount);
-                            return (
-                              <button
-                                key={count}
-                                type="button"
-                                disabled={disabled}
-                                onClick={() => onChangeLudoPlayerCount(count)}
-                                className={`min-h-[44px] px-2 rounded-xl text-xs sm:text-sm font-semibold border transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                                  ludoPlayerCount === count
-                                    ? 'bg-rose-500/20 border-rose-400 text-rose-200 shadow-[0_0_16px_rgba(244,63,94,0.16)]'
-                                    : 'bg-slate-900/70 border-white/10 text-slate-300 hover:border-white/25'
-                                }`}
-                              >
-                                {count} Players
-                              </button>
-                            );
-                          })}
+                        <p className="text-xs font-medium text-slate-400 mb-2">Ludo Mode</p>
+                        <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-900/90 border border-white/10">
+                          <button
+                            type="button"
+                            onClick={() => onChangeLudoMode('ffa')}
+                            className={`min-h-[42px] px-2 rounded-lg text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
+                              ludoMode === 'ffa'
+                                ? 'bg-rose-500/20 border border-rose-400/50 text-rose-200'
+                                : 'text-slate-400 hover:text-white border border-transparent'
+                            }`}
+                          >
+                            Free-For-All
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onChangeLudoMode('2v2')}
+                            className={`min-h-[42px] px-2 rounded-lg text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
+                              ludoMode === '2v2'
+                                ? 'bg-emerald-500/20 border border-emerald-400/50 text-emerald-200'
+                                : 'text-slate-400 hover:text-white border border-transparent'
+                            }`}
+                          >
+                            2v2 Teams
+                          </button>
                         </div>
                       </div>
+
+                      {ludoMode === '2v2' ? (
+                        renderCricketTeamSlots(true)
+                      ) : (
+                        <div>
+                          <p className="text-xs font-medium text-slate-400 mb-2">
+                            Ludo Player Count (Empty Seats Auto-Fill AI Bots)
+                          </p>
+                          <div className="grid grid-cols-3 gap-2">
+                            {([2, 3, 4] as LudoPlayerCount[]).map((count) => {
+                              const disabled = count < Math.min(4, 1 + connectedPeersCount);
+                              return (
+                                <button
+                                  key={count}
+                                  type="button"
+                                  disabled={disabled}
+                                  onClick={() => onChangeLudoPlayerCount(count)}
+                                  className={`min-h-[44px] px-2 rounded-xl text-xs sm:text-sm font-semibold border transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                                    ludoPlayerCount === count
+                                      ? 'bg-rose-500/20 border-rose-400 text-rose-200 shadow-[0_0_16px_rgba(244,63,94,0.16)]'
+                                      : 'bg-slate-900/70 border-white/10 text-slate-300 hover:border-white/25'
+                                  }`}
+                                >
+                                  {count} Players
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
 
                       <div>
                         <p className="text-xs font-medium text-slate-400 mb-2">Tokens per Player</p>
@@ -808,46 +959,48 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                         </div>
                       </div>
 
-                      {/* 4-Color Seat Roster Preview */}
-                      <div>
-                        <p className="text-xs font-medium text-slate-400 mb-1.5">
-                          Seat Assignment ({1 + connectedPeersCount}/{Math.max(ludoPlayerCount, 1 + connectedPeersCount)} Humans)
-                        </p>
-                        <div className="grid grid-cols-2 gap-1.5">
-                          {(roomRoster.length > 0
-                            ? roomRoster
-                            : buildRoomRoster(
-                                [{ id: 'host', name: playerName || 'Host', isHost: true }],
-                                ludoPlayerCount
-                              )
-                          ).map((seat) => {
-                            const meta = LUDO_COLOR_META[seat.color];
-                            return (
-                              <div
-                                key={seat.color}
-                                className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-900/80 border border-white/10 text-xs"
-                              >
-                                <div className="flex items-center gap-1.5 min-w-0">
+                      {/* 4-Color Seat Roster Preview (FFA) */}
+                      {ludoMode === 'ffa' && (
+                        <div>
+                          <p className="text-xs font-medium text-slate-400 mb-1.5">
+                            Seat Assignment ({1 + connectedPeersCount}/{Math.max(ludoPlayerCount, 1 + connectedPeersCount)} Humans)
+                          </p>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            {(roomRoster.length > 0
+                              ? roomRoster
+                              : buildRoomRoster(
+                                  [{ id: 'host', name: playerName || 'Host', isHost: true }],
+                                  ludoPlayerCount
+                                )
+                            ).map((seat) => {
+                              const meta = LUDO_COLOR_META[seat.color];
+                              return (
+                                <div
+                                  key={seat.color}
+                                  className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-900/80 border border-white/10 text-xs"
+                                >
+                                  <div className="flex items-center gap-1.5 min-w-0">
+                                    <span
+                                      className="w-2.5 h-2.5 rounded-full shrink-0"
+                                      style={{ backgroundColor: meta.hex }}
+                                    />
+                                    <span className="font-semibold text-white truncate">
+                                      {seat.name}
+                                    </span>
+                                  </div>
                                   <span
-                                    className="w-2.5 h-2.5 rounded-full shrink-0"
-                                    style={{ backgroundColor: meta.hex }}
-                                  />
-                                  <span className="font-semibold text-white truncate">
-                                    {seat.name}
+                                    className={`text-[10px] font-semibold shrink-0 ${
+                                      seat.isAI ? 'text-slate-400' : 'text-emerald-300'
+                                    }`}
+                                  >
+                                    {seat.isAI ? 'AI Bot' : seat.isHost ? 'Host' : 'Joined'}
                                   </span>
                                 </div>
-                                <span
-                                  className={`text-[10px] font-semibold shrink-0 ${
-                                    seat.isAI ? 'text-slate-400' : 'text-emerald-300'
-                                  }`}
-                                >
-                                  {seat.isAI ? 'AI Bot' : seat.isHost ? 'Host' : 'Joined'}
-                                </span>
-                              </div>
-                            );
-                          })}
+                              );
+                            })}
+                          </div>
                         </div>
-                      </div>
+                      )}
                     </div>
                   )}
 
@@ -865,43 +1018,25 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                     </div>
                   )}
 
-                  {/* Start Match CTA once Guest connects (or anytime in Ludo so empty seats auto-fill with AI Bots) */}
-                  {activeGame === 'ludo' ? (
+                  {/* Start Match CTA once Guest connects (or anytime in Ludo / 2v2 Teams so empty seats auto-fill with AI Bots) */}
+                  {activeGame === 'ludo' || isCurrentGame2v2 || opponentName ? (
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1 border-t border-white/10">
                       <div>
                         <p className="text-xs text-slate-400">
                           {connectedPeersCount > 0
-                            ? `${connectedPeersCount} Friend${connectedPeersCount === 1 ? '' : 's'} Connected`
-                            : 'Share Code or Start Now'}
-                        </p>
-                        <p className="text-sm font-bold text-emerald-300">
-                          {1 + connectedPeersCount} Human ·{' '}
-                          {Math.max(0, ludoPlayerCount - (1 + connectedPeersCount))} AI{' '}
-                          {Math.max(0, ludoPlayerCount - (1 + connectedPeersCount)) === 1
-                            ? 'Bot'
-                            : 'Bots'}
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={onStartOnlineMatch}
-                        className="min-h-[48px] px-6 rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 text-slate-950 font-bold text-sm flex items-center justify-center gap-2 shadow-[0_0_24px_rgba(16,185,129,0.28)] cursor-pointer"
-                      >
-                        <span>Start Ludo Match</span>
-                      </button>
-                    </div>
-                  ) : opponentName ? (
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1 border-t border-white/10">
-                      <div>
-                        <p className="text-xs text-slate-400">
-                          {activeGame === 'cricket' && cricketTeamMode === '2v2'
                             ? `${connectedPeersCount} ${connectedPeersCount === 1 ? 'Friend' : 'Friends'} Connected`
-                            : 'Opponent Joined'}
+                            : 'Share Code or Start with AI Fill'}
                         </p>
                         <p className="text-sm font-bold text-emerald-300">
-                          {activeGame === 'cricket' && cricketTeamMode === '2v2'
+                          {isCurrentGame2v2
                             ? `${1 + connectedPeersCount} Human · ${Math.max(0, 4 - (1 + connectedPeersCount))} AI Fill`
-                            : opponentName}
+                            : activeGame === 'ludo'
+                              ? `${1 + connectedPeersCount} Human · ${Math.max(0, ludoPlayerCount - (1 + connectedPeersCount))} AI ${
+                                  Math.max(0, ludoPlayerCount - (1 + connectedPeersCount)) === 1
+                                    ? 'Bot'
+                                    : 'Bots'
+                                }`
+                              : opponentName}
                         </p>
                       </div>
                       <button
@@ -915,16 +1050,26 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                               ? 'Start 2v2 Live Toss'
                               : 'Start Live Toss'
                             : activeGame === 'soccer'
-                              ? 'Kick Off Flick Soccer'
+                              ? soccerTeamMode === '2v2'
+                                ? 'Kick Off 2v2 Soccer'
+                                : 'Kick Off Flick Soccer'
                               : activeGame === 'dots'
-                                ? 'Start Dots & Boxes'
-                                : 'Start Word Bricks'}
+                                ? dotsTeamMode === '2v2'
+                                  ? 'Start 2v2 Dots & Boxes'
+                                  : 'Start Dots & Boxes'
+                                : activeGame === 'bricks'
+                                  ? bricksTeamMode === '2v2'
+                                    ? 'Start 2v2 Word Bricks'
+                                    : 'Start Word Bricks'
+                                  : ludoMode === '2v2'
+                                    ? 'Start 2v2 Ludo'
+                                    : 'Start Ludo Match'}
                         </span>
                       </button>
                     </div>
                   ) : (
                     <p className="text-xs text-slate-400">
-                      Share the 5-letter code with your friend{cricketTeamMode === '2v2' && activeGame === 'cricket' ? 's' : ''}. Empty 2v2 seats auto-fill with AI Bots when you start.
+                      Share the 5-letter code with your friend to unlock the 1v1 match start button.
                     </p>
                   )}
                 </div>
@@ -994,13 +1139,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                                 : 'bg-cyan-400 animate-pulse'
                           }`}
                         />
-                        {connectionStatus === 'connected'
-                          ? `Connected to ${opponentName || 'Host'} — Waiting for Host to start...`
-                          : connectionStatus === 'reconnecting'
-                            ? 'Reconnecting...'
-                            : connectionStatus === 'connecting'
-                              ? 'Connecting to Host...'
-                              : 'Disconnected'}
+                        {joinProgressLabel}
                       </span>
 
                       {(connectionStatus === 'disconnected' || connectionStatus === 'reconnecting') && (
@@ -1025,12 +1164,20 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                               ? '2v2 Cricket Format'
                               : 'Cricket Format'
                             : activeGame === 'soccer'
-                              ? 'Flick Soccer Target'
+                              ? soccerTeamMode === '2v2'
+                                ? '2v2 Flick Soccer'
+                                : 'Flick Soccer Target'
                               : activeGame === 'dots'
-                                ? 'Dots & Boxes Grid'
+                                ? dotsTeamMode === '2v2'
+                                  ? '2v2 Dots & Boxes'
+                                  : 'Dots & Boxes Grid'
                                 : activeGame === 'bricks'
-                                  ? 'Word Bricks Mode'
-                                  : 'Ludo Setup'}
+                                  ? bricksTeamMode === '2v2'
+                                    ? '2v2 Word Bricks'
+                                    : 'Word Bricks Mode'
+                                  : ludoMode === '2v2'
+                                    ? '2v2 Team Ludo'
+                                    : 'Ludo Setup'}
                         </span>
                         <span className="font-semibold text-cyan-200">
                           {activeGame === 'cricket'
@@ -1040,16 +1187,18 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                                   : `${maxOvers} Overs · ${maxWickets} ${maxWickets === 1 ? 'Wkt' : 'Wkts'}`
                               }`
                             : activeGame === 'soccer'
-                              ? `First to ${soccerTargetGoals} Goals`
+                              ? `${soccerTeamMode === '2v2' ? '2v2 · ' : ''}First to ${soccerTargetGoals} Goals`
                               : activeGame === 'dots'
-                                ? `${dotsGridSize}×${dotsGridSize} Boxes (${dotsGridSize * dotsGridSize} sq)`
+                                ? `${dotsTeamMode === '2v2' ? '2v2 · ' : ''}${dotsGridSize}×${dotsGridSize} (${dotsGridSize * dotsGridSize} sq)`
                                 : activeGame === 'bricks'
-                                  ? `${bricksWordLength} Letters · ${bricksWordRule === 'dictionary' ? 'Valid Dictionary' : 'Freestyle'}`
-                                  : `${ludoPlayerCount} Players · ${ludoTokensPerPlayer} Tokens`}
+                                  ? `${bricksTeamMode === '2v2' ? '2v2 · ' : ''}${bricksWordLength} Letters · ${bricksWordRule === 'dictionary' ? 'Dictionary' : 'Freestyle'}`
+                                  : ludoMode === '2v2'
+                                    ? `2v2 Teams · ${ludoTokensPerPlayer} Tokens`
+                                    : `${ludoPlayerCount} Players · ${ludoTokensPerPlayer} Tokens`}
                         </span>
                       </div>
-                      {activeGame === 'cricket' && cricketTeamMode === '2v2' && renderCricketTeamSlots(true)}
-                      {activeGame === 'ludo' && roomRoster.length > 0 && (
+                      {isCurrentGame2v2 && renderCricketTeamSlots(true)}
+                      {activeGame === 'ludo' && ludoMode === 'ffa' && roomRoster.length > 0 && (
                         <div className="grid grid-cols-2 gap-1.5">
                           {roomRoster.map((seat) => {
                             const meta = LUDO_COLOR_META[seat.color];
@@ -1258,50 +1407,57 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                   )}
                 </>
               ) : activeGame === 'soccer' ? (
-                <div>
-                  <p className="text-xs font-medium text-slate-400 mb-2">Target Goals</p>
-                  <div className="grid grid-cols-2 gap-2">
-                    {([3, 5] as SoccerTargetGoals[]).map((g) => (
-                      <button
-                        key={g}
-                        type="button"
-                        onClick={() => onChangeSoccerGoals(g)}
-                        className={`min-h-[44px] rounded-xl text-xs sm:text-sm font-semibold border transition-all cursor-pointer ${
-                          soccerTargetGoals === g
-                            ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
-                            : 'bg-slate-950/60 border-white/10 text-slate-300 hover:border-white/25'
-                        }`}
-                      >
-                        First to {g} Goals
-                      </button>
-                    ))}
+                <div className="flex flex-col gap-3">
+                  {renderTeamModeSelector(soccerTeamMode, onChangeSoccerTeamMode, 'solo')}
+                  <div>
+                    <p className="text-xs font-medium text-slate-400 mb-2">Target Goals</p>
+                    <div className="grid grid-cols-2 gap-2">
+                      {([3, 5] as SoccerTargetGoals[]).map((g) => (
+                        <button
+                          key={g}
+                          type="button"
+                          onClick={() => onChangeSoccerGoals(g)}
+                          className={`min-h-[44px] rounded-xl text-xs sm:text-sm font-semibold border transition-all cursor-pointer ${
+                            soccerTargetGoals === g
+                              ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                              : 'bg-slate-950/60 border-white/10 text-slate-300 hover:border-white/25'
+                          }`}
+                        >
+                          First to {g} Goals
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 </div>
               ) : activeGame === 'dots' ? (
-                <div>
-                  <p className="text-xs font-medium text-slate-400 mb-2">Grid Size (Boxes)</p>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                    {([5, 7, 8, 10] as DotsGridSize[]).map((size) => (
-                      <button
-                        key={size}
-                        type="button"
-                        onClick={() => onChangeDotsGridSize(size)}
-                        className={`min-h-[46px] px-2 rounded-xl text-xs font-semibold border transition-all cursor-pointer flex flex-col items-center justify-center ${
-                          dotsGridSize === size
-                            ? 'bg-sky-500/20 border-sky-400 text-sky-200'
-                            : 'bg-slate-950/60 border-white/10 text-slate-300 hover:border-white/25'
-                        }`}
-                      >
-                        <span>{size}×{size}</span>
-                        <span className="text-[10px] text-slate-400 font-normal">
-                          {size * size} sq
-                        </span>
-                      </button>
-                    ))}
+                <div className="flex flex-col gap-3">
+                  {renderTeamModeSelector(dotsTeamMode, onChangeDotsTeamMode, 'solo')}
+                  <div>
+                    <p className="text-xs font-medium text-slate-400 mb-2">Grid Size (Boxes)</p>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      {([5, 7, 8, 10] as DotsGridSize[]).map((size) => (
+                        <button
+                          key={size}
+                          type="button"
+                          onClick={() => onChangeDotsGridSize(size)}
+                          className={`min-h-[46px] px-2 rounded-xl text-xs font-semibold border transition-all cursor-pointer flex flex-col items-center justify-center ${
+                            dotsGridSize === size
+                              ? 'bg-sky-500/20 border-sky-400 text-sky-200'
+                              : 'bg-slate-950/60 border-white/10 text-slate-300 hover:border-white/25'
+                          }`}
+                        >
+                          <span>{size}×{size}</span>
+                          <span className="text-[10px] text-slate-400 font-normal">
+                            {size * size} sq
+                          </span>
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 </div>
               ) : activeGame === 'bricks' ? (
                 <div className="flex flex-col gap-3">
+                  {renderTeamModeSelector(bricksTeamMode, onChangeBricksTeamMode, 'solo')}
                   <div>
                     <p className="text-xs font-medium text-slate-400 mb-2">Word Length</p>
                     <div className="grid grid-cols-5 gap-1.5">
@@ -1354,29 +1510,64 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
               ) : (
                 <div className="flex flex-col gap-3">
                   <div>
-                    <p className="text-xs font-medium text-slate-400 mb-2">
-                      Players (1 You + {ludoPlayerCount - 1} AI Bots)
-                    </p>
-                    <div className="grid grid-cols-3 gap-2">
-                      {([2, 3, 4] as LudoPlayerCount[]).map((count) => (
-                        <button
-                          key={count}
-                          type="button"
-                          onClick={() => onChangeLudoPlayerCount(count)}
-                          className={`min-h-[44px] px-2 rounded-xl text-xs font-semibold border transition-all cursor-pointer flex flex-col items-center justify-center ${
-                            ludoPlayerCount === count
-                              ? 'bg-rose-500/20 border-rose-400 text-rose-200'
-                              : 'bg-slate-950/60 border-white/10 text-slate-300 hover:border-white/25'
-                          }`}
-                        >
-                          <span>{count} Players</span>
-                          <span className="text-[10px] text-slate-400 font-normal">
-                            {count - 1} AI {count - 1 === 1 ? 'Bot' : 'Bots'}
-                          </span>
-                        </button>
-                      ))}
+                    <p className="text-xs font-medium text-slate-400 mb-2">Ludo Mode</p>
+                    <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-950/70 border border-white/10">
+                      <button
+                        type="button"
+                        onClick={() => onChangeLudoMode('ffa')}
+                        className={`min-h-[42px] px-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                          ludoMode === 'ffa'
+                            ? 'bg-rose-500/20 border border-rose-400/40 text-rose-200'
+                            : 'text-slate-400 hover:text-white border border-transparent'
+                        }`}
+                      >
+                        Free-For-All
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onChangeLudoMode('2v2')}
+                        className={`min-h-[42px] px-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                          ludoMode === '2v2'
+                            ? 'bg-emerald-500/20 border border-emerald-400/40 text-emerald-200'
+                            : 'text-slate-400 hover:text-white border border-transparent'
+                        }`}
+                      >
+                        2v2 Teams
+                      </button>
                     </div>
+                    {ludoMode === '2v2' && (
+                      <p className="text-[11px] text-cyan-300 mt-1.5 px-1">
+                        Team A (Red {playerName || 'You'} + Yellow AI) vs Team B (Green + Blue AI)
+                      </p>
+                    )}
                   </div>
+
+                  {ludoMode === 'ffa' && (
+                    <div>
+                      <p className="text-xs font-medium text-slate-400 mb-2">
+                        Players (1 You + {ludoPlayerCount - 1} AI Bots)
+                      </p>
+                      <div className="grid grid-cols-3 gap-2">
+                        {([2, 3, 4] as LudoPlayerCount[]).map((count) => (
+                          <button
+                            key={count}
+                            type="button"
+                            onClick={() => onChangeLudoPlayerCount(count)}
+                            className={`min-h-[44px] px-2 rounded-xl text-xs font-semibold border transition-all cursor-pointer flex flex-col items-center justify-center ${
+                              ludoPlayerCount === count
+                                ? 'bg-rose-500/20 border-rose-400 text-rose-200'
+                                : 'bg-slate-950/60 border-white/10 text-slate-300 hover:border-white/25'
+                            }`}
+                          >
+                            <span>{count} Players</span>
+                            <span className="text-[10px] text-slate-400 font-normal">
+                              {count - 1} AI {count - 1 === 1 ? 'Bot' : 'Bots'}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                   <div>
                     <p className="text-xs font-medium text-slate-400 mb-2">Tokens per Player</p>
@@ -1421,12 +1612,20 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                     ? 'Play Solo 2v2 Cricket'
                     : 'Play Solo Cricket'
                   : activeGame === 'soccer'
-                    ? 'Play Flick Soccer AI'
+                    ? soccerTeamMode === '2v2'
+                      ? 'Play Solo 2v2 Soccer'
+                      : 'Play Flick Soccer AI'
                     : activeGame === 'dots'
-                      ? 'Play Dots & Boxes AI'
+                      ? dotsTeamMode === '2v2'
+                        ? 'Play Solo 2v2 Dots'
+                        : 'Play Dots & Boxes AI'
                       : activeGame === 'bricks'
-                        ? 'Play Word Bricks AI'
-                        : 'Play Solo Ludo'}
+                        ? bricksTeamMode === '2v2'
+                          ? 'Play Solo 2v2 Bricks'
+                          : 'Play Word Bricks AI'
+                        : ludoMode === '2v2'
+                          ? 'Play Solo 2v2 Ludo'
+                          : 'Play Solo Ludo'}
               </span>
             </button>
           </section>

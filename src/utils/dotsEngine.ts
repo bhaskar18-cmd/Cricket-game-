@@ -4,8 +4,15 @@ import {
   DotsLineOrientation,
   DotsMatchState,
   GameMode,
+  GameTeamMode,
   PlayerSide,
+  TeamPlayerSlot,
 } from '../types/game';
+import {
+  buildTeamRosterPlayers,
+  getPlayerAtTurnSlot,
+  getTurnSideForSlot,
+} from './teamUtils';
 
 /**
  * Generates up to 3 uppercase letters from a player's name for box capture stamps.
@@ -41,6 +48,8 @@ export function getPlayerStamp(name: string, fallback: string): string {
 
 export function createInitialDotsState(params: {
   mode: GameMode;
+  teamMode?: GameTeamMode;
+  teamSlots?: TeamPlayerSlot[];
   aiDifficulty: AIDifficulty;
   gridSize: DotsGridSize;
   hostName: string;
@@ -48,26 +57,53 @@ export function createInitialDotsState(params: {
   firstTurnSide?: PlayerSide;
 }): DotsMatchState {
   const n = params.gridSize;
-  const hostStamp = getPlayerStamp(params.hostName, 'P1');
-  let guestStamp = getPlayerStamp(
-    params.guestName,
-    params.mode === 'solo' ? 'AI' : 'P2'
-  );
+  const teamMode: GameTeamMode = params.teamMode ?? '1v1';
+  const teamPlayers =
+    teamMode === '2v2'
+      ? buildTeamRosterPlayers({
+          mode: params.mode,
+          slots: params.teamSlots,
+          hostName: params.hostName,
+          guestName: params.guestName,
+        })
+      : undefined;
+
+  const hostLabel = teamMode === '2v2' ? 'Team A' : params.hostName;
+  const guestLabel = teamMode === '2v2' ? 'Team B' : params.guestName;
+
+  const hostStamp =
+    teamMode === '2v2' ? 'A' : getPlayerStamp(params.hostName, 'P1');
+  let guestStamp =
+    teamMode === '2v2'
+      ? 'B'
+      : getPlayerStamp(params.guestName, params.mode === 'solo' ? 'AI' : 'P2');
   if (guestStamp === hostStamp) {
     guestStamp = params.mode === 'solo' ? 'AI' : 'P2';
   }
 
+  const firstTurn = params.firstTurnSide ?? 'host';
+  const turnSlotIndex = firstTurn === 'guest' ? 1 : 0;
+  const turnSide = teamMode === '2v2' ? getTurnSideForSlot(turnSlotIndex) : firstTurn;
+  const activePlayer =
+    teamMode === '2v2' ? getPlayerAtTurnSlot(teamPlayers, turnSlotIndex) : undefined;
+
   return {
     mode: params.mode,
+    teamMode,
+    teamPlayers,
+    turnSlotIndex,
+    activeTurnPlayerId: activePlayer?.id,
+    aiTakeoverPlayerId: null,
+    rematchReadyIds: [],
     aiDifficulty: params.aiDifficulty,
     gridSize: n,
-    hostName: params.hostName,
-    guestName: params.guestName,
+    hostName: hostLabel,
+    guestName: guestLabel,
     hostStamp,
     guestStamp,
     hostScore: 0,
     guestScore: 0,
-    turnSide: params.firstTurnSide ?? 'host',
+    turnSide,
     phase: 'PLAYING',
     winnerSide: null,
     totalMoves: 0,
@@ -123,7 +159,8 @@ export function applyDotsMove(
   state: DotsMatchState,
   orientation: DotsLineOrientation,
   index: number,
-  side: PlayerSide
+  side: PlayerSide,
+  byName?: string
 ): { nextState: DotsMatchState; capturedCount: number } | null {
   if (state.phase !== 'PLAYING' || state.turnSide !== side) return null;
 
@@ -170,11 +207,34 @@ export function applyDotsMove(
     : null;
 
   const earnedBonusTurn = capturedCount > 0 && !isOver;
+  const is2v2 = state.teamMode === '2v2' && Boolean(state.teamPlayers);
+  const nextTurnSlotIndex = is2v2
+    ? earnedBonusTurn
+      ? state.turnSlotIndex
+      : (state.turnSlotIndex + 1) % 4
+    : state.turnSlotIndex;
   const nextTurnSide: PlayerSide = earnedBonusTurn
     ? side
-    : side === 'host'
-      ? 'guest'
-      : 'host';
+    : is2v2
+      ? getTurnSideForSlot(nextTurnSlotIndex)
+      : side === 'host'
+        ? 'guest'
+        : 'host';
+  const nextActivePlayer = is2v2
+    ? earnedBonusTurn
+      ? state.teamPlayers!.find((p) => p.id === state.activeTurnPlayerId) ??
+        getPlayerAtTurnSlot(state.teamPlayers, nextTurnSlotIndex)
+      : getPlayerAtTurnSlot(state.teamPlayers, nextTurnSlotIndex)
+    : undefined;
+
+  const currentActorName =
+    byName ??
+    (is2v2
+      ? (state.teamPlayers!.find((p) => p.id === state.activeTurnPlayerId) ??
+          getPlayerAtTurnSlot(state.teamPlayers, state.turnSlotIndex))?.name
+      : side === 'host'
+        ? state.hostName
+        : state.guestName);
 
   const nextStreak = earnedBonusTurn ? state.bonusStreak + capturedCount : 0;
 
@@ -187,6 +247,9 @@ export function applyDotsMove(
       boxes: nextBoxes,
       hostScore: nextHostScore,
       guestScore: nextGuestScore,
+      turnSlotIndex: nextTurnSlotIndex,
+      activeTurnPlayerId: nextActivePlayer?.id,
+      aiTakeoverPlayerId: earnedBonusTurn ? state.aiTakeoverPlayerId : null,
       turnSide: nextTurnSide,
       phase: isOver ? 'MATCH_OVER' : 'PLAYING',
       winnerSide,
@@ -195,6 +258,7 @@ export function applyDotsMove(
         orientation,
         index,
         by: side,
+        byName: currentActorName,
         moveNumber: state.totalMoves + 1,
       },
       bonusTurn: earnedBonusTurn,

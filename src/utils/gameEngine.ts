@@ -311,6 +311,7 @@ export function createInitialMatchState(params: {
     strikerId: initialRoles?.strikerId,
     nonStrikerId: initialRoles?.nonStrikerId,
     activeBowlerId: initialRoles?.activeBowlerId,
+    batForAITakeover: false,
     bowlForAITakeover: false,
     rematchReadyIds: [],
     toss: {
@@ -477,6 +478,7 @@ export function resolveBallOutcome(
   let nextStrikerId = state.strikerId;
   let nextNonStrikerId = state.nonStrikerId;
   let nextActiveBowlerId = state.activeBowlerId;
+  let nextBatForAITakeover = false;
   let nextBowlForAITakeover = state.bowlForAITakeover ?? false;
 
   if (is2v2 && !inningsEndedByLimits && !targetChased) {
@@ -632,6 +634,7 @@ export function resolveBallOutcome(
     strikerId: nextStrikerId,
     nonStrikerId: nextNonStrikerId,
     activeBowlerId: nextActiveBowlerId,
+    batForAITakeover: nextBatForAITakeover,
     bowlForAITakeover: nextBowlForAITakeover,
     score: newScore,
     wickets: newWickets,
@@ -684,6 +687,7 @@ export function transitionToNextInnings(state: MatchState): MatchState {
       strikerId: roles?.strikerId ?? state.strikerId,
       nonStrikerId: roles?.nonStrikerId ?? state.nonStrikerId,
       activeBowlerId: roles?.activeBowlerId ?? state.activeBowlerId,
+      batForAITakeover: false,
       bowlForAITakeover: false,
       score: 0,
       wickets: 0,
@@ -711,6 +715,7 @@ export function transitionToNextInnings(state: MatchState): MatchState {
     strikerId: roles?.strikerId ?? state.strikerId,
     nonStrikerId: roles?.nonStrikerId ?? state.nonStrikerId,
     activeBowlerId: roles?.activeBowlerId ?? state.activeBowlerId,
+    batForAITakeover: false,
     bowlForAITakeover: false,
     score: 0,
     wickets: 0,

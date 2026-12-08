@@ -38,11 +38,20 @@ import {
   TOTAL_BRICKS,
 } from '../utils/bricksEngine';
 import { getRandomDictionaryWord, isValidDictionaryWord } from '../utils/wordDictionary';
+import {
+  getLocalTeamSide,
+  getPlayerAtTurnSlot,
+  hasHumanOnTeam,
+} from '../utils/teamUtils';
 import { GameSwitcherBar } from './GameSwitcherBar';
+import { TeamTurnBanner } from './TeamTurnBanner';
 
 interface WordBricksArenaProps {
   match: BricksMatchState;
   localSide: PlayerSide;
+  localPlayerId?: string;
+  isRoomHost?: boolean;
+  askPending?: boolean;
   localSecret: BricksSecretSetup | null;
   connectionStatus: ConnectionStatus;
   muted: boolean;
@@ -54,6 +63,8 @@ interface WordBricksArenaProps {
   onSmashBrick: (brickIndex: number, side: PlayerSide) => void;
   onGuessWord: (guess: string, side: PlayerSide) => void;
   onRematch: () => void;
+  onAskForTurn?: () => void;
+  onPlayAITurn?: () => void;
   // Shared live chat
   messages: ChatMessage[];
   unreadCount: number;
@@ -65,6 +76,9 @@ interface WordBricksArenaProps {
 export const WordBricksArena: React.FC<WordBricksArenaProps> = ({
   match,
   localSide,
+  localPlayerId,
+  isRoomHost,
+  askPending = false,
   localSecret,
   connectionStatus,
   muted,
@@ -76,6 +90,8 @@ export const WordBricksArena: React.FC<WordBricksArenaProps> = ({
   onSmashBrick,
   onGuessWord,
   onRematch,
+  onAskForTurn,
+  onPlayAITurn,
   messages,
   unreadCount,
   floatingBubble,
@@ -104,10 +120,41 @@ export const WordBricksArena: React.FC<WordBricksArenaProps> = ({
   matchRef.current = match;
 
   const isOnline = match.mode === 'online';
-  const localName = localSide === 'host' ? match.hostName : match.guestName;
-  const opponentName = localSide === 'host' ? match.guestName : match.hostName;
-  const localReady = localSide === 'host' ? match.hostReady : match.guestReady;
-  const opponentReady = localSide === 'host' ? match.guestReady : match.hostReady;
+  const myId = localPlayerId || (localSide === 'host' ? 'host' : 'guest');
+  const isAuthority = match.mode === 'solo' || (isRoomHost ?? localSide === 'host');
+  const is2v2 = match.teamMode === '2v2' && Boolean(match.teamPlayers);
+  const effectiveSide = getLocalTeamSide(match.teamMode, match.teamPlayers, myId, localSide);
+  const localName = effectiveSide === 'host' ? match.hostName : match.guestName;
+  const opponentName = effectiveSide === 'host' ? match.guestName : match.hostName;
+  const localReady = effectiveSide === 'host' ? match.hostReady : match.guestReady;
+  const opponentReady = effectiveSide === 'host' ? match.guestReady : match.hostReady;
+  const readyTeamCount = (match.hostReady ? 1 : 0) + (match.guestReady ? 1 : 0);
+
+  const activePlayer = is2v2
+    ? match.teamPlayers?.find((p) => p.id === match.activeTurnPlayerId) ??
+      getPlayerAtTurnSlot(match.teamPlayers, match.turnSlotIndex)
+    : undefined;
+  const isMyTeamsTurn = match.phase === 'PLAYING' && match.turnSide === effectiveSide;
+  const isTakeoverActive =
+    is2v2 &&
+    isMyTeamsTurn &&
+    Boolean(activePlayer?.isAI) &&
+    match.aiTakeoverPlayerId === myId;
+  const isMyTurn =
+    match.phase === 'PLAYING' &&
+    (is2v2
+      ? (match.activeTurnPlayerId === myId && !activePlayer?.isAI) || isTakeoverActive
+      : match.turnSide === effectiveSide);
+  const isPartnerTurn =
+    is2v2 &&
+    isMyTeamsTurn &&
+    Boolean(activePlayer && !activePlayer.isAI && activePlayer.id !== myId) &&
+    !match.aiTakeoverPlayerId;
+  const isAITeammateTurn =
+    is2v2 &&
+    isMyTeamsTurn &&
+    Boolean(activePlayer?.isAI) &&
+    !match.aiTakeoverPlayerId;
 
   // Reset local draft whenever a fresh SETUP phase begins (e.g. rematch or length change)
   useEffect(() => {
@@ -143,46 +190,75 @@ export const WordBricksArena: React.FC<WordBricksArenaProps> = ({
     desktopChatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length]);
 
-  // Solo AI Turn Driver (strictly 1 smash per turn; 1-time guess check at 2 missing letters in 6/7/8)
+  // Smart AI Turn Driver (Solo 1v1 + Universal 2v2 AI seats on Host/Solo)
   useEffect(() => {
     if (
-      match.mode !== 'solo' ||
       match.phase !== 'PLAYING' ||
-      match.turnSide !== 'guest' ||
       match.pendingSmash ||
       match.pendingGuess
     ) {
       return;
     }
 
-    const hostMissingCount = match.hostRevealedSlots.filter((ch) => ch === null).length;
+    if (is2v2) {
+      if (!isAuthority || !activePlayer?.isAI || match.aiTakeoverPlayerId) {
+        return;
+      }
+    } else if (match.mode !== 'solo' || match.turnSide !== 'guest') {
+      return;
+    }
+
+    const aiSide = is2v2 ? match.turnSide : 'guest';
+    const targetSlots =
+      aiSide === 'host' ? match.guestRevealedSlots : match.hostRevealedSlots;
+    const aiGuessUsed =
+      aiSide === 'host' ? match.hostGuessUsed : match.guestGuessUsed;
+    const hasPartner =
+      is2v2 && activePlayer ? hasHumanOnTeam(match.teamPlayers, activePlayer.team) : false;
+
+    const targetMissingCount = targetSlots.filter((ch) => ch === null).length;
     const canAIGuess =
-      match.wordLength >= 6 && !match.guestGuessUsed && hostMissingCount === 2;
+      match.wordLength >= 6 && !aiGuessUsed && targetMissingCount === 2;
 
     if (canAIGuess) {
-      const aiGuess = chooseAIWordGuess(match.hostRevealedSlots, match.aiDifficulty);
+      const aiGuess = chooseAIWordGuess(targetSlots, match.aiDifficulty);
       if (aiGuess) {
         const timer = window.setTimeout(() => {
           const latest = matchRef.current;
+          const latestGuessUsed =
+            aiSide === 'host' ? latest.hostGuessUsed : latest.guestGuessUsed;
           if (
             latest.phase !== 'PLAYING' ||
-            latest.turnSide !== 'guest' ||
-            latest.guestGuessUsed
+            latest.turnSide !== aiSide ||
+            latest.pendingSmash ||
+            latest.pendingGuess ||
+            latest.aiTakeoverPlayerId ||
+            latestGuessUsed
           ) {
             return;
           }
-          onGuessWord(aiGuess, 'guest');
-        }, 650);
+          onGuessWord(aiGuess, aiSide);
+        }, hasPartner ? 2000 : 650);
         return () => window.clearTimeout(timer);
       }
     }
 
     const timer = window.setTimeout(() => {
       const latest = matchRef.current;
-      if (latest.phase !== 'PLAYING' || latest.turnSide !== 'guest') return;
-      const brickIdx = chooseAIBrickToSmash(latest.hostWallSmashed);
-      onSmashBrick(brickIdx, 'guest');
-    }, 580);
+      if (
+        latest.phase !== 'PLAYING' ||
+        latest.turnSide !== aiSide ||
+        latest.pendingSmash ||
+        latest.pendingGuess ||
+        latest.aiTakeoverPlayerId
+      ) {
+        return;
+      }
+      const wallSmashed =
+        aiSide === 'host' ? latest.guestWallSmashed : latest.hostWallSmashed;
+      const brickIdx = chooseAIBrickToSmash(wallSmashed);
+      onSmashBrick(brickIdx, aiSide);
+    }, hasPartner ? 2000 : 580);
 
     return () => window.clearTimeout(timer);
   }, [
@@ -190,41 +266,48 @@ export const WordBricksArena: React.FC<WordBricksArenaProps> = ({
     match.phase,
     match.turnSide,
     match.turnCount,
+    match.turnSlotIndex,
+    match.aiTakeoverPlayerId,
+    match.teamPlayers,
+    match.hostGuessUsed,
     match.guestGuessUsed,
     match.hostRevealedSlots,
+    match.guestRevealedSlots,
     match.pendingSmash,
     match.pendingGuess,
     match.wordLength,
     match.aiDifficulty,
+    is2v2,
+    isAuthority,
+    activePlayer,
     onGuessWord,
     onSmashBrick,
   ]);
 
   // Derived Phase 2 data (attacker smashes opponent wall; defender's own wall shows localSecret + damage)
   const oppWallSmashed =
-    localSide === 'host' ? match.guestWallSmashed : match.hostWallSmashed;
+    effectiveSide === 'host' ? match.guestWallSmashed : match.hostWallSmashed;
   const oppWallHits =
-    localSide === 'host' ? match.guestWallHits : match.hostWallHits;
+    effectiveSide === 'host' ? match.guestWallHits : match.hostWallHits;
   const oppRevealedSlots =
-    localSide === 'host' ? match.guestRevealedSlots : match.hostRevealedSlots;
+    effectiveSide === 'host' ? match.guestRevealedSlots : match.hostRevealedSlots;
 
   const myWallSmashed =
-    localSide === 'host' ? match.hostWallSmashed : match.guestWallSmashed;
+    effectiveSide === 'host' ? match.hostWallSmashed : match.guestWallSmashed;
   const myWallHits =
-    localSide === 'host' ? match.hostWallHits : match.guestWallHits;
+    effectiveSide === 'host' ? match.hostWallHits : match.guestWallHits;
   const myRevealedSlots =
-    localSide === 'host' ? match.hostRevealedSlots : match.guestRevealedSlots;
+    effectiveSide === 'host' ? match.hostRevealedSlots : match.guestRevealedSlots;
 
   const localFoundCount = oppRevealedSlots.filter((ch) => ch !== null).length;
   const oppFoundCount = myRevealedSlots.filter((ch) => ch !== null).length;
   const oppMissingCount = match.wordLength - localFoundCount;
 
   const localGuessUsed =
-    localSide === 'host' ? match.hostGuessUsed : match.guestGuessUsed;
+    effectiveSide === 'host' ? match.hostGuessUsed : match.guestGuessUsed;
   const localLastGuessWrong =
-    localSide === 'host' ? match.hostLastGuessWrong : match.guestLastGuessWrong;
+    effectiveSide === 'host' ? match.hostLastGuessWrong : match.guestLastGuessWrong;
 
-  const isMyTurn = match.phase === 'PLAYING' && match.turnSide === localSide;
   const canUseWordGuess =
     isMyTurn &&
     match.wordLength >= 6 &&
@@ -343,7 +426,7 @@ export const WordBricksArena: React.FC<WordBricksArenaProps> = ({
   const handleAttackBrickTap = (brickIndex: number) => {
     if (!isMyTurn || match.pendingSmash || match.pendingGuess) return;
     if (oppWallSmashed[brickIndex]) return;
-    onSmashBrick(brickIndex, localSide);
+    onSmashBrick(brickIndex, effectiveSide);
   };
 
   const handleGuessSubmit = (e: React.FormEvent) => {
@@ -357,7 +440,7 @@ export const WordBricksArena: React.FC<WordBricksArenaProps> = ({
     setGuessError(null);
     setGuessModalOpen(false);
     setGuessDraft('');
-    onGuessWord(cleaned, localSide);
+    onGuessWord(cleaned, effectiveSide);
   };
 
   const handleChatSubmit = (e: React.FormEvent) => {
@@ -368,19 +451,31 @@ export const WordBricksArena: React.FC<WordBricksArenaProps> = ({
     setChatDraft('');
   };
 
-  const localRematchReady =
-    localSide === 'host' ? match.hostRematchReady : match.guestRematchReady;
-  const opponentRematchReady =
-    localSide === 'host' ? match.guestRematchReady : match.hostRematchReady;
-  const didLocalWin = match.winnerSide === localSide;
+  const humanPlayersCount = is2v2
+    ? (match.teamPlayers?.filter((p) => !p.isAI).length ?? 1)
+    : 2;
+  const readyCount = is2v2
+    ? (match.rematchReadyIds?.length ?? 0)
+    : (match.hostRematchReady ? 1 : 0) + (match.guestRematchReady ? 1 : 0);
+  const localRematchReady = is2v2
+    ? Boolean(match.rematchReadyIds?.includes(myId))
+    : effectiveSide === 'host'
+      ? match.hostRematchReady
+      : match.guestRematchReady;
+  const opponentRematchReady = is2v2
+    ? readyCount > 0 && !localRematchReady
+    : effectiveSide === 'host'
+      ? match.guestRematchReady
+      : match.hostRematchReady;
+  const didLocalWin = match.winnerSide === effectiveSide;
 
   const opponentFinalWord =
-    localSide === 'host'
+    effectiveSide === 'host'
       ? match.guestRevealedSecretWord
       : match.hostRevealedSecretWord;
   const localFinalWord =
     localSecret?.word ??
-    (localSide === 'host'
+    (effectiveSide === 'host'
       ? match.hostRevealedSecretWord
       : match.guestRevealedSecretWord);
 
@@ -491,18 +586,27 @@ export const WordBricksArena: React.FC<WordBricksArenaProps> = ({
             {/* Phase 1 Setup Controls OR Phase 2 Positional Slots & Turn Banner */}
             {match.phase === 'SETUP' ? (
               localReady ? (
-                <div className="pt-1.5 border-t border-white/8 flex items-center justify-between gap-2">
+                <div className="pt-1.5 border-t border-white/8 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
                     <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse shrink-0" />
                     <span className="text-xs font-semibold text-amber-200 truncate">
-                      Bricks Locked! Waiting for {opponentName} to hide their word...
+                      {is2v2
+                        ? `${localName} Locked! Waiting for ${opponentName} (${readyTeamCount}/2 Teams Ready)...`
+                        : `Bricks Locked! Waiting for ${opponentName} to hide their word...`}
                     </span>
                   </div>
-                  {localSecret && (
-                    <span className="font-mono text-xs font-bold tracking-widest text-cyan-300 bg-cyan-500/15 border border-cyan-400/35 px-2 py-0.5 rounded-md shrink-0">
-                      {localSecret.word}
-                    </span>
-                  )}
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {is2v2 && (
+                      <span className="text-[10px] font-mono text-slate-300 bg-slate-950/80 border border-white/10 px-2 py-0.5 rounded-md">
+                        Team A {match.hostReady ? '✓' : '…'} · Team B {match.guestReady ? '✓' : '…'}
+                      </span>
+                    )}
+                    {localSecret && (
+                      <span className="font-mono text-xs font-bold tracking-widest text-cyan-300 bg-cyan-500/15 border border-cyan-400/35 px-2 py-0.5 rounded-md shrink-0">
+                        {localSecret.word}
+                      </span>
+                    )}
+                  </div>
                 </div>
               ) : (
                 <div className="pt-1.5 border-t border-white/8 flex flex-col gap-1.5">
@@ -581,7 +685,7 @@ export const WordBricksArena: React.FC<WordBricksArenaProps> = ({
                     {oppRevealedSlots.map((ch, idx) => {
                       const isJustHit =
                         match.lastAction?.type === 'SMASH' &&
-                        match.lastAction.by === localSide &&
+                        match.lastAction.by === effectiveSide &&
                         match.lastAction.hit &&
                         match.lastAction.letterIndex === idx;
                       return (
@@ -643,7 +747,9 @@ export const WordBricksArena: React.FC<WordBricksArenaProps> = ({
                           ? 'Checking brick...'
                           : isMyTurn
                             ? `Your Turn — Tap 1 brick on ${opponentName}'s wall`
-                            : `${opponentName}'s Turn...`}
+                            : is2v2 && activePlayer
+                              ? `${activePlayer.name}'s Turn...`
+                              : `${opponentName}'s Turn...`}
                       </span>
                     ) : (
                       <span className="font-bold text-amber-300">Match Complete</span>
@@ -682,6 +788,20 @@ export const WordBricksArena: React.FC<WordBricksArenaProps> = ({
                   )}
                 </div>
 
+                {is2v2 && match.phase === 'PLAYING' && activePlayer && (
+                  <TeamTurnBanner
+                    roleLabel="Smasher"
+                    activePlayerName={activePlayer.name}
+                    isMyTurn={isMyTurn && !isTakeoverActive}
+                    isPartnerTurn={isPartnerTurn}
+                    isAITeammateTurn={isAITeammateTurn}
+                    isTakeoverActive={isTakeoverActive}
+                    onAskForTurn={onAskForTurn}
+                    onPlayAITurn={onPlayAITurn}
+                    askPending={askPending}
+                  />
+                )}
+
                 {/* Last Action Feedback Pill */}
                 {match.lastAction && match.phase === 'PLAYING' && (
                   <div className="text-[11px] px-2 py-0.5 rounded-lg bg-slate-950/60 border border-white/8 flex items-center justify-between gap-2">
@@ -689,12 +809,12 @@ export const WordBricksArena: React.FC<WordBricksArenaProps> = ({
                       {match.lastAction.type === 'GUESS' ? (
                         match.lastAction.correct ? (
                           <span className="text-emerald-300 font-semibold">
-                            {match.lastAction.by === localSide ? 'You' : opponentName} guessed{' '}
+                            {match.lastAction.byName || (match.lastAction.by === effectiveSide ? localName : opponentName)} guessed{' '}
                             <span className="font-mono">{match.lastAction.guess}</span>!
                           </span>
                         ) : (
                           <span className="text-rose-300 font-semibold">
-                            {match.lastAction.by === localSide ? 'Your' : `${opponentName}'s`} guess{' '}
+                            {match.lastAction.byName || (match.lastAction.by === effectiveSide ? localName : opponentName)}&apos;s guess{' '}
                             <span className="font-mono">{match.lastAction.guess}</span> missed — keep smashing!
                           </span>
                         )
@@ -702,14 +822,14 @@ export const WordBricksArena: React.FC<WordBricksArenaProps> = ({
                         <span className="text-amber-300 font-semibold flex items-center gap-1">
                           <Flame className="w-3 h-3 shrink-0" />
                           <span className="truncate">
-                            {match.lastAction.by === localSide ? 'You' : opponentName} smashed Brick #
+                            {match.lastAction.byName || (match.lastAction.by === effectiveSide ? localName : opponentName)} smashed Brick #
                             {(match.lastAction.brickIndex ?? 0) + 1} and found &ldquo;
                             {match.lastAction.letter}&rdquo; (Slot {(match.lastAction.letterIndex ?? 0) + 1})!
                           </span>
                         </span>
                       ) : (
                         <span className="text-slate-400">
-                          {match.lastAction.by === localSide ? 'You' : opponentName} smashed Brick #
+                          {match.lastAction.byName || (match.lastAction.by === effectiveSide ? localName : opponentName)} smashed Brick #
                           {(match.lastAction.brickIndex ?? 0) + 1} — Empty brick!
                         </span>
                       )}
@@ -858,10 +978,10 @@ export const WordBricksArena: React.FC<WordBricksArenaProps> = ({
                 const hitInfo = oppWallHits[idx];
                 const isLastBrick =
                   match.lastAction?.type === 'SMASH' &&
-                  match.lastAction.by === localSide &&
+                  match.lastAction.by === effectiveSide &&
                   match.lastAction.brickIndex === idx;
                 const isPendingHere =
-                  match.pendingSmash?.attackerSide === localSide &&
+                  match.pendingSmash?.attackerSide === effectiveSide &&
                   match.pendingSmash.brickIndex === idx;
                 const canClick =
                   isMyTurn && !smashed && !match.pendingSmash && !match.pendingGuess;
@@ -960,18 +1080,22 @@ export const WordBricksArena: React.FC<WordBricksArenaProps> = ({
 
               {recentTwoMessages.length > 0 && (
                 <div className="px-1 flex flex-col gap-0.5 max-h-[34px] overflow-hidden">
-                  {recentTwoMessages.map((m) => (
-                    <p key={m.id} className="text-[11px] text-slate-300 truncate leading-tight">
-                      <span
-                        className={`font-semibold ${
-                          m.senderSide === localSide ? 'text-cyan-300' : 'text-emerald-300'
-                        }`}
-                      >
-                        {m.senderSide === localSide ? 'You' : m.senderName}:
-                      </span>{' '}
-                      {m.text}
-                    </p>
-                  ))}
+                  {recentTwoMessages.map((m) => {
+                    const isMine =
+                      m.senderId && myId ? m.senderId === myId : m.senderSide === localSide;
+                    return (
+                      <p key={m.id} className="text-[11px] text-slate-300 truncate leading-tight">
+                        <span
+                          className={`font-semibold ${
+                            isMine ? 'text-cyan-300' : 'text-emerald-300'
+                          }`}
+                        >
+                          {isMine ? 'You' : m.senderName}:
+                        </span>{' '}
+                        {m.text}
+                      </p>
+                    );
+                  })}
                 </div>
               )}
 
@@ -1004,7 +1128,7 @@ export const WordBricksArena: React.FC<WordBricksArenaProps> = ({
               <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between shrink-0">
                 <div>
                   <h3 className="font-display text-base font-bold text-white">Live Match Chat</h3>
-                  <p className="text-xs text-slate-400">Shared across all 4 games</p>
+                  <p className="text-xs text-slate-400">Shared across all 5 games</p>
                 </div>
                 <MessageSquare className="w-4 h-4 text-emerald-400" />
               </div>
@@ -1016,7 +1140,8 @@ export const WordBricksArena: React.FC<WordBricksArenaProps> = ({
                   </p>
                 ) : (
                   messages.map((msg) => {
-                    const isMine = msg.senderSide === localSide;
+                    const isMine =
+                      msg.senderId && myId ? msg.senderId === myId : msg.senderSide === localSide;
                     const time = new Date(msg.timestamp).toLocaleTimeString([], {
                       hour: '2-digit',
                       minute: '2-digit',
@@ -1255,7 +1380,11 @@ export const WordBricksArena: React.FC<WordBricksArenaProps> = ({
               >
                 <RotateCcw className="w-4 h-4" />
                 <span>
-                  {isOnline && localRematchReady ? 'Waiting for Opponent...' : 'Play Again (Rematch)'}
+                  {isOnline && localRematchReady
+                    ? is2v2
+                      ? `Waiting for Players (${readyCount}/${humanPlayersCount})`
+                      : 'Waiting for Opponent...'
+                    : 'Play Again (Rematch)'}
                 </span>
               </button>
 

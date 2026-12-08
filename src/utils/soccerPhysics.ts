@@ -1,12 +1,19 @@
 import {
   AIDifficulty,
   GameMode,
+  GameTeamMode,
   PlayerSide,
   SoccerBall,
   SoccerMatchState,
   SoccerPuck,
   SoccerTargetGoals,
+  TeamPlayerSlot,
 } from '../types/game';
+import {
+  buildTeamRosterPlayers,
+  getPlayerAtTurnSlot,
+  getTurnSideForSlot,
+} from './teamUtils';
 
 export const PITCH_W = 360;
 export const PITCH_H = 540;
@@ -48,6 +55,8 @@ export function createKickoffFormation(): { pucks: SoccerPuck[]; ball: SoccerBal
 
 export function createInitialSoccerState(params: {
   mode: GameMode;
+  teamMode?: GameTeamMode;
+  teamSlots?: TeamPlayerSlot[];
   aiDifficulty: AIDifficulty;
   targetGoals: SoccerTargetGoals;
   hostName: string;
@@ -55,15 +64,37 @@ export function createInitialSoccerState(params: {
   firstTurnSide?: PlayerSide;
 }): SoccerMatchState {
   const { pucks, ball } = createKickoffFormation();
+  const teamMode: GameTeamMode = params.teamMode ?? '1v1';
+  const teamPlayers =
+    teamMode === '2v2'
+      ? buildTeamRosterPlayers({
+          mode: params.mode,
+          slots: params.teamSlots,
+          hostName: params.hostName,
+          guestName: params.guestName,
+        })
+      : undefined;
+  const firstTurn = params.firstTurnSide ?? 'host';
+  const turnSlotIndex = firstTurn === 'guest' ? 1 : 0;
+  const turnSide = teamMode === '2v2' ? getTurnSideForSlot(turnSlotIndex) : firstTurn;
+  const activePlayer =
+    teamMode === '2v2' ? getPlayerAtTurnSlot(teamPlayers, turnSlotIndex) : undefined;
+
   return {
     mode: params.mode,
+    teamMode,
+    teamPlayers,
+    turnSlotIndex,
+    activeTurnPlayerId: activePlayer?.id,
+    aiTakeoverPlayerId: null,
+    rematchReadyIds: [],
     aiDifficulty: params.aiDifficulty,
     targetGoals: params.targetGoals,
-    hostName: params.hostName,
-    guestName: params.guestName,
+    hostName: teamMode === '2v2' ? 'Team A' : params.hostName,
+    guestName: teamMode === '2v2' ? 'Team B' : params.guestName,
     hostScore: 0,
     guestScore: 0,
-    turnSide: params.firstTurnSide ?? 'host',
+    turnSide,
     phase: 'AIMING',
     shotCount: 0,
     lastGoalBy: null,
@@ -389,16 +420,18 @@ export function stepSoccerPhysics(
 export function chooseAISoccerShot(
   pucks: SoccerPuck[],
   ball: SoccerBall,
-  difficulty: AIDifficulty
+  difficulty: AIDifficulty,
+  side: PlayerSide = 'guest'
 ): { puckIndex: number; vx: number; vy: number } {
   const aiPucks = pucks
     .map((p, idx) => ({ p, idx }))
-    .filter(({ p }) => p.side === 'guest');
+    .filter(({ p }) => p.side === side);
 
-  // Target bottom goal inside narrower posts
+  // Target opponent goal inside narrower posts (host attacks top goal, guest attacks bottom goal)
   const innerLeft = GOAL_LEFT + POST_RADIUS + BALL_RADIUS + 2;
   const innerRight = GOAL_RIGHT - POST_RADIUS - BALL_RADIUS - 2;
-  const targetY = PITCH_H - GOAL_DEPTH + 10;
+  const targetY =
+    side === 'host' ? GOAL_DEPTH - 10 : PITCH_H - GOAL_DEPTH + 10;
   const targetSpots =
     difficulty === 'pro'
       ? [
@@ -409,7 +442,11 @@ export function chooseAISoccerShot(
       : [{ x: PITCH_W / 2, y: targetY }];
 
   let bestScore = -Infinity;
-  let bestChoice = { puckIndex: aiPucks[0].idx, vx: 0, vy: 8 };
+  let bestChoice = {
+    puckIndex: aiPucks[0]?.idx ?? 0,
+    vx: 0,
+    vy: side === 'host' ? -8 : 8,
+  };
 
   for (const target of targetSpots) {
     // Direction from ball to goal target
@@ -450,11 +487,15 @@ export function chooseAISoccerShot(
         }
       }
 
-      // Bonus for shooting downward (attacking Host goal) and shorter cleaner shots
+      // Bonus for shooting toward opponent goal and shorter cleaner shots
       let score = alignment * 3.2 - sDist * 0.0045 - blockedPenalty;
 
-      // Defensive urgency: if ball is near AI goal (y < 140), prioritize hitting the ball clear downward
-      if (ball.y < 145 && p.y < ball.y + 15) {
+      // Defensive urgency: if ball is near AI's own goal, prioritize clearing it away
+      if (
+        side === 'guest'
+          ? ball.y < 145 && p.y < ball.y + 15
+          : ball.y > PITCH_H - 145 && p.y > ball.y - 15
+      ) {
         score += 1.4;
       }
 

@@ -4,10 +4,18 @@ import {
   BricksMatchState,
   BricksSecretSetup,
   GameMode,
+  GameTeamMode,
   PlayerSide,
+  TeamPlayerSlot,
   WordLength,
   WordRuleMode,
 } from '../types/game';
+import {
+  buildTeamRosterPlayers,
+  getPlayerAtTurnSlot,
+  getTurnSideForSlot,
+  hasHumanOnTeam,
+} from './teamUtils';
 import {
   findMatchingDictionaryWords,
   getRandomDictionaryWord,
@@ -33,6 +41,8 @@ export function createAISecretSetup(wordLength: WordLength): BricksSecretSetup {
 
 export function createInitialBricksState(params: {
   mode: GameMode;
+  teamMode?: GameTeamMode;
+  teamSlots?: TeamPlayerSlot[];
   aiDifficulty: AIDifficulty;
   wordLength: WordLength;
   wordRule: WordRuleMode;
@@ -41,18 +51,57 @@ export function createInitialBricksState(params: {
   firstTurnSide?: PlayerSide;
 }): BricksMatchState {
   const isSolo = params.mode === 'solo';
+  const teamMode: GameTeamMode = params.teamMode ?? '1v1';
+  const teamPlayers =
+    teamMode === '2v2'
+      ? buildTeamRosterPlayers({
+          mode: params.mode,
+          slots: params.teamSlots,
+          hostName: params.hostName,
+          guestName: params.guestName,
+        })
+      : undefined;
+
+  const hasHumanA =
+    teamMode === '2v2' ? hasHumanOnTeam(teamPlayers, 'A') : true;
+  const hasHumanB =
+    teamMode === '2v2' ? hasHumanOnTeam(teamPlayers, 'B') : !isSolo;
+
+  const teamADefenderId =
+    teamMode === '2v2'
+      ? teamPlayers?.find((p) => p.team === 'A' && !p.isAI)?.id ?? 'host'
+      : 'host';
+  const teamBDefenderId =
+    teamMode === '2v2'
+      ? teamPlayers?.find((p) => p.team === 'B' && !p.isAI)?.id ?? undefined
+      : undefined;
+
+  const firstTurn = params.firstTurnSide ?? 'host';
+  const turnSlotIndex = firstTurn === 'guest' ? 1 : 0;
+  const turnSide = teamMode === '2v2' ? getTurnSideForSlot(turnSlotIndex) : firstTurn;
+  const activePlayer =
+    teamMode === '2v2' ? getPlayerAtTurnSlot(teamPlayers, turnSlotIndex) : undefined;
+
   return {
     mode: params.mode,
+    teamMode,
+    teamPlayers,
+    turnSlotIndex,
+    activeTurnPlayerId: activePlayer?.id,
+    aiTakeoverPlayerId: null,
+    teamADefenderId,
+    teamBDefenderId,
+    rematchReadyIds: [],
     aiDifficulty: params.aiDifficulty,
     wordLength: params.wordLength,
     wordRule: params.wordRule,
-    hostName: params.hostName,
-    guestName: params.guestName,
+    hostName: teamMode === '2v2' ? 'Team A' : params.hostName,
+    guestName: teamMode === '2v2' ? 'Team B' : params.guestName,
     phase: 'SETUP',
-    turnSide: params.firstTurnSide ?? 'host',
+    turnSide,
     turnCount: 0,
-    hostReady: false,
-    guestReady: isSolo, // AI auto-hides immediately
+    hostReady: !hasHumanA, // Auto-ready if Team A has no human players
+    guestReady: !hasHumanB, // Auto-ready if Team B is AI-only
     hostWallSmashed: new Array<boolean>(TOTAL_BRICKS).fill(false),
     hostWallHits: new Array<BrickHitInfo | null>(TOTAL_BRICKS).fill(null),
     hostRevealedSlots: new Array<string | null>(params.wordLength).fill(null),
@@ -121,6 +170,7 @@ export function applyBricksSmashResult(
   state: BricksMatchState,
   payload: {
     attackerSide: PlayerSide;
+    attackerName?: string;
     brickIndex: number;
     hit: boolean;
     letter?: string;
@@ -170,17 +220,43 @@ export function applyBricksSmashResult(
     slotsArr = payload.defenderSecretWord.split('');
   }
 
+  const is2v2 = state.teamMode === '2v2' && Boolean(state.teamPlayers);
+  const nextTurnSlotIndex =
+    is2v2 && !isVictory ? (state.turnSlotIndex + 1) % 4 : state.turnSlotIndex;
+  const nextTurnSide: PlayerSide = isVictory
+    ? state.turnSide
+    : is2v2
+      ? getTurnSideForSlot(nextTurnSlotIndex)
+      : defenderSide;
+  const nextActivePlayer =
+    is2v2 && !isVictory
+      ? getPlayerAtTurnSlot(state.teamPlayers, nextTurnSlotIndex)
+      : state.teamPlayers?.find((p) => p.id === state.activeTurnPlayerId);
+
+  const actorName =
+    payload.attackerName ??
+    (is2v2
+      ? (state.teamPlayers!.find((p) => p.id === state.activeTurnPlayerId) ??
+          getPlayerAtTurnSlot(state.teamPlayers, state.turnSlotIndex))?.name
+      : attackerSide === 'host'
+        ? state.hostName
+        : state.guestName);
+
   const nextState: BricksMatchState = {
     ...state,
     pendingSmash: null,
     turnCount: state.turnCount + 1,
-    turnSide: isVictory ? state.turnSide : defenderSide,
+    turnSlotIndex: nextTurnSlotIndex,
+    activeTurnPlayerId: nextActivePlayer?.id,
+    aiTakeoverPlayerId: null,
+    turnSide: nextTurnSide,
     phase: isVictory ? 'MATCH_OVER' : 'PLAYING',
     winnerSide: isVictory ? attackerSide : null,
     winReason: isVictory ? 'ALL_BRICKS' : null,
     lastAction: {
       type: 'SMASH',
       by: attackerSide,
+      byName: actorName,
       brickIndex,
       hit,
       letter,
@@ -212,6 +288,7 @@ export function applyBricksGuessResult(
   state: BricksMatchState,
   payload: {
     attackerSide: PlayerSide;
+    attackerName?: string;
     guess: string;
     correct: boolean;
     defenderSecretWord?: string;
@@ -221,6 +298,15 @@ export function applyBricksGuessResult(
 ): BricksMatchState {
   if (state.phase !== 'PLAYING') return state;
   const { attackerSide, guess, correct, seq } = payload;
+  const is2v2 = state.teamMode === '2v2' && Boolean(state.teamPlayers);
+  const actorName =
+    payload.attackerName ??
+    (is2v2
+      ? (state.teamPlayers!.find((p) => p.id === state.activeTurnPlayerId) ??
+          getPlayerAtTurnSlot(state.teamPlayers, state.turnSlotIndex))?.name
+      : attackerSide === 'host'
+        ? state.hostName
+        : state.guestName);
 
   if (correct && payload.defenderSecretWord && payload.defenderPlacements) {
     const revealedSlots = payload.defenderSecretWord.split('');
@@ -242,6 +328,7 @@ export function applyBricksGuessResult(
         lastAction: {
           type: 'GUESS',
           by: 'host',
+          byName: actorName,
           guess,
           correct: true,
           seq,
@@ -266,6 +353,7 @@ export function applyBricksGuessResult(
       lastAction: {
         type: 'GUESS',
         by: 'guest',
+        byName: actorName,
         guess,
         correct: true,
         seq,
@@ -284,6 +372,7 @@ export function applyBricksGuessResult(
     lastAction: {
       type: 'GUESS',
       by: attackerSide,
+      byName: actorName,
       guess,
       correct: false,
       seq,

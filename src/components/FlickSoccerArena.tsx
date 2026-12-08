@@ -38,7 +38,13 @@ import {
   WALL_PAD,
 } from '../utils/soccerPhysics';
 import { soundEngine } from '../utils/sound';
+import {
+  getLocalTeamSide,
+  getPlayerAtTurnSlot,
+  hasHumanOnTeam,
+} from '../utils/teamUtils';
 import { GameSwitcherBar } from './GameSwitcherBar';
+import { TeamTurnBanner } from './TeamTurnBanner';
 
 export interface IncomingSoccerShot {
   shotId: number;
@@ -51,6 +57,9 @@ export interface IncomingSoccerShot {
 interface FlickSoccerArenaProps {
   match: SoccerMatchState;
   localSide: PlayerSide;
+  localPlayerId?: string;
+  isRoomHost?: boolean;
+  askPending?: boolean;
   connectionStatus: ConnectionStatus;
   muted: boolean;
   onToggleMute: () => void;
@@ -68,6 +77,8 @@ interface FlickSoccerArenaProps {
   }) => void;
   onTurnTimeout: () => void;
   onRematch: () => void;
+  onAskForTurn?: () => void;
+  onPlayAITurn?: () => void;
   // Shared live chat
   messages: ChatMessage[];
   unreadCount: number;
@@ -89,6 +100,9 @@ const TURN_DURATION_SEC = 15;
 export const FlickSoccerArena: React.FC<FlickSoccerArenaProps> = ({
   match,
   localSide,
+  localPlayerId,
+  isRoomHost,
+  askPending = false,
   connectionStatus,
   muted,
   onToggleMute,
@@ -101,6 +115,8 @@ export const FlickSoccerArena: React.FC<FlickSoccerArenaProps> = ({
   onShotResolved,
   onTurnTimeout,
   onRematch,
+  onAskForTurn,
+  onPlayAITurn,
   messages,
   unreadCount,
   floatingBubble,
@@ -132,12 +148,41 @@ export const FlickSoccerArena: React.FC<FlickSoccerArenaProps> = ({
   matchRef.current = match;
 
   const isOnline = match.mode === 'online';
-  const opponentName = localSide === 'host' ? match.guestName : match.hostName;
-  const localName = localSide === 'host' ? match.hostName : match.guestName;
-  const localScore = localSide === 'host' ? match.hostScore : match.guestScore;
-  const opponentScore = localSide === 'host' ? match.guestScore : match.hostScore;
+  const myId = localPlayerId || (localSide === 'host' ? 'host' : 'guest');
+  const isAuthority = match.mode === 'solo' || (isRoomHost ?? localSide === 'host');
+  const is2v2 = match.teamMode === '2v2' && Boolean(match.teamPlayers);
+  const effectiveSide = getLocalTeamSide(match.teamMode, match.teamPlayers, myId, localSide);
+  const opponentName = effectiveSide === 'host' ? match.guestName : match.hostName;
+  const localName = effectiveSide === 'host' ? match.hostName : match.guestName;
+  const localScore = effectiveSide === 'host' ? match.hostScore : match.guestScore;
+  const opponentScore = effectiveSide === 'host' ? match.guestScore : match.hostScore;
 
-  const isMyTurn = match.phase === 'AIMING' && match.turnSide === localSide;
+  const activePlayer = is2v2
+    ? match.teamPlayers?.find((p) => p.id === match.activeTurnPlayerId) ??
+      getPlayerAtTurnSlot(match.teamPlayers, match.turnSlotIndex)
+    : undefined;
+  const isMyTeamsTurn = match.phase === 'AIMING' && match.turnSide === effectiveSide;
+  const isTakeoverActive =
+    is2v2 &&
+    isMyTeamsTurn &&
+    Boolean(activePlayer?.isAI) &&
+    match.aiTakeoverPlayerId === myId;
+  const isMyTurn =
+    match.phase === 'AIMING' &&
+    (is2v2
+      ? (match.activeTurnPlayerId === myId && !activePlayer?.isAI) || isTakeoverActive
+      : match.turnSide === effectiveSide);
+  const isPartnerTurn =
+    is2v2 &&
+    isMyTeamsTurn &&
+    Boolean(activePlayer && !activePlayer.isAI && activePlayer.id !== myId) &&
+    !match.aiTakeoverPlayerId;
+  const isAITeammateTurn =
+    is2v2 &&
+    isMyTeamsTurn &&
+    Boolean(activePlayer?.isAI) &&
+    !match.aiTakeoverPlayerId;
+
   const recentTwoMessages = messages.slice(-2);
 
   // Sync authoritative state from props when not actively simulating
@@ -193,10 +238,24 @@ export const FlickSoccerArena: React.FC<FlickSoccerArenaProps> = ({
       setTurnSeconds((prev) => {
         if (prev <= 1) {
           window.clearInterval(interval);
-          // Only active player (or host for Solo) triggers timeout transition
-          if (matchRef.current.turnSide === localSide && matchRef.current.phase === 'AIMING') {
-            dragRef.current = null;
-            onTurnTimeout();
+          const curr = matchRef.current;
+          if (curr.phase === 'AIMING') {
+            const curr2v2 = curr.teamMode === '2v2' && Boolean(curr.teamPlayers);
+            const currActive = curr2v2
+              ? curr.teamPlayers?.find((p) => p.id === curr.activeTurnPlayerId) ??
+                getPlayerAtTurnSlot(curr.teamPlayers, curr.turnSlotIndex)
+              : undefined;
+            const shouldTriggerTimeout = curr2v2
+              ? curr.aiTakeoverPlayerId
+                ? curr.aiTakeoverPlayerId === myId
+                : currActive?.isAI
+                  ? isAuthority
+                  : curr.activeTurnPlayerId === myId
+              : curr.turnSide === effectiveSide;
+            if (shouldTriggerTimeout) {
+              dragRef.current = null;
+              onTurnTimeout();
+            }
           }
           return 0;
         }
@@ -205,7 +264,16 @@ export const FlickSoccerArena: React.FC<FlickSoccerArenaProps> = ({
     }, 1000);
 
     return () => window.clearInterval(interval);
-  }, [match.phase, match.turnSide, match.shotCount, localSide, onTurnTimeout]);
+  }, [
+    match.phase,
+    match.turnSide,
+    match.shotCount,
+    match.turnSlotIndex,
+    effectiveSide,
+    myId,
+    isAuthority,
+    onTurnTimeout,
+  ]);
 
   // Physics Animation Runner
   const startSimulation = useCallback(
@@ -311,9 +379,47 @@ export const FlickSoccerArena: React.FC<FlickSoccerArenaProps> = ({
     onClearIncomingShot();
   }, [incomingShot, onClearIncomingShot, startSimulation]);
 
-  // Solo Smart AI Shot Trigger
+  // Smart AI Shot Trigger (Solo 1v1 + Universal 2v2 AI seats on Host/Solo)
   useEffect(() => {
-    if (match.mode !== 'solo' || match.phase !== 'AIMING' || match.turnSide !== 'guest') {
+    if (match.phase !== 'AIMING') return;
+
+    if (is2v2) {
+      if (!isAuthority || !activePlayer?.isAI || match.aiTakeoverPlayerId) {
+        return;
+      }
+      const hasPartner = hasHumanOnTeam(match.teamPlayers, activePlayer.team);
+      const delay = hasPartner ? 2000 : 650;
+
+      const timer = window.setTimeout(() => {
+        const current = matchRef.current;
+        if (current.phase !== 'AIMING' || current.aiTakeoverPlayerId) return;
+        const currActive =
+          current.teamPlayers?.find((p) => p.id === current.activeTurnPlayerId) ??
+          getPlayerAtTurnSlot(current.teamPlayers, current.turnSlotIndex);
+        if (!currActive?.isAI) return;
+        const aiSide = current.turnSide;
+        const aiShot = chooseAISoccerShot(
+          simPucksRef.current,
+          simBallRef.current,
+          current.aiDifficulty,
+          aiSide
+        );
+        const nextShotId = current.shotCount + 1;
+        onLocalShotFired(nextShotId, aiShot.puckIndex, aiShot.vx, aiShot.vy);
+        startSimulation(
+          nextShotId,
+          aiSide,
+          aiShot.puckIndex,
+          aiShot.vx,
+          aiShot.vy,
+          true
+        );
+      }, delay);
+
+      return () => window.clearTimeout(timer);
+    }
+
+    if (match.mode !== 'solo' || match.turnSide !== 'guest') {
       return;
     }
 
@@ -323,7 +429,8 @@ export const FlickSoccerArena: React.FC<FlickSoccerArenaProps> = ({
       const aiShot = chooseAISoccerShot(
         simPucksRef.current,
         simBallRef.current,
-        current.aiDifficulty
+        current.aiDifficulty,
+        'guest'
       );
       const nextShotId = current.shotCount + 1;
       onLocalShotFired(nextShotId, aiShot.puckIndex, aiShot.vx, aiShot.vy);
@@ -338,7 +445,20 @@ export const FlickSoccerArena: React.FC<FlickSoccerArenaProps> = ({
     }, 700);
 
     return () => window.clearTimeout(timer);
-  }, [match.mode, match.phase, match.turnSide, match.shotCount, onLocalShotFired, startSimulation]);
+  }, [
+    match.mode,
+    match.phase,
+    match.turnSide,
+    match.shotCount,
+    match.turnSlotIndex,
+    match.aiTakeoverPlayerId,
+    match.teamPlayers,
+    is2v2,
+    isAuthority,
+    activePlayer,
+    onLocalShotFired,
+    startSimulation,
+  ]);
 
   // Cleanup rAF on unmount
   useEffect(() => {
@@ -370,7 +490,7 @@ export const FlickSoccerArena: React.FC<FlickSoccerArenaProps> = ({
       ctx.save();
       ctx.scale((canvasSize.w / PITCH_W) * dpr, (canvasSize.h / PITCH_H) * dpr);
 
-      const flipped = localSide === 'guest';
+      const flipped = effectiveSide === 'guest';
       if (flipped) {
         ctx.translate(PITCH_W, PITCH_H);
         ctx.rotate(Math.PI);
@@ -467,7 +587,7 @@ export const FlickSoccerArena: React.FC<FlickSoccerArenaProps> = ({
       // 4. Slingshot Aiming Trajectory & Power Ring
       const drag = dragRef.current;
       const currentMatch = matchRef.current;
-      if (drag && currentMatch.phase === 'AIMING' && currentMatch.turnSide === localSide) {
+      if (drag && currentMatch.phase === 'AIMING' && currentMatch.turnSide === effectiveSide) {
         const puck = simPucksRef.current[drag.puckIndex];
         if (puck) {
           const pullMag = Math.hypot(drag.pullX, drag.pullY);
@@ -581,7 +701,7 @@ export const FlickSoccerArena: React.FC<FlickSoccerArenaProps> = ({
 
     renderRaf = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(renderRaf);
-  }, [canvasSize, localSide]);
+  }, [canvasSize, effectiveSide]);
 
   // Pointer Coordinate Helper (automatically accounts for Guest 180° flip)
   const clientToLogical = useCallback(
@@ -591,13 +711,13 @@ export const FlickSoccerArena: React.FC<FlickSoccerArenaProps> = ({
       const rect = canvas.getBoundingClientRect();
       let lx = ((clientX - rect.left) / rect.width) * PITCH_W;
       let ly = ((clientY - rect.top) / rect.height) * PITCH_H;
-      if (localSide === 'guest') {
+      if (effectiveSide === 'guest') {
         lx = PITCH_W - lx;
         ly = PITCH_H - ly;
       }
       return { x: lx, y: ly };
     },
-    [localSide]
+    [effectiveSide]
   );
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -608,7 +728,7 @@ export const FlickSoccerArena: React.FC<FlickSoccerArenaProps> = ({
     let bestDist = PUCK_RADIUS + 18; // Generous mobile thumb hitbox
 
     simPucksRef.current.forEach((p, idx) => {
-      if (p.side !== localSide) return;
+      if (p.side !== effectiveSide) return;
       const d = Math.hypot(p.x - x, p.y - y);
       if (d <= bestDist) {
         bestDist = d;
@@ -655,7 +775,7 @@ export const FlickSoccerArena: React.FC<FlickSoccerArenaProps> = ({
 
     const nextShotId = match.shotCount + 1;
     onLocalShotFired(nextShotId, drag.puckIndex, vx, vy);
-    startSimulation(nextShotId, localSide, drag.puckIndex, vx, vy, true);
+    startSimulation(nextShotId, effectiveSide, drag.puckIndex, vx, vy, true);
   };
 
   const handleChatSubmit = (e: React.FormEvent) => {
@@ -666,11 +786,23 @@ export const FlickSoccerArena: React.FC<FlickSoccerArenaProps> = ({
     setChatDraft('');
   };
 
-  const localRematchReady =
-    localSide === 'host' ? match.hostRematchReady : match.guestRematchReady;
-  const opponentRematchReady =
-    localSide === 'host' ? match.guestRematchReady : match.hostRematchReady;
-  const didLocalWin = match.winnerSide === localSide;
+  const humanPlayersCount = is2v2
+    ? (match.teamPlayers?.filter((p) => !p.isAI).length ?? 1)
+    : 2;
+  const readyCount = is2v2
+    ? (match.rematchReadyIds?.length ?? 0)
+    : (match.hostRematchReady ? 1 : 0) + (match.guestRematchReady ? 1 : 0);
+  const localRematchReady = is2v2
+    ? Boolean(match.rematchReadyIds?.includes(myId))
+    : effectiveSide === 'host'
+      ? match.hostRematchReady
+      : match.guestRematchReady;
+  const opponentRematchReady = is2v2
+    ? readyCount > 0 && !localRematchReady
+    : effectiveSide === 'host'
+      ? match.guestRematchReady
+      : match.hostRematchReady;
+  const didLocalWin = match.winnerSide === effectiveSide;
 
   return (
     <div className="h-[100dvh] w-full bg-[#070B14] text-slate-100 flex flex-col overflow-hidden pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
@@ -744,7 +876,7 @@ export const FlickSoccerArena: React.FC<FlickSoccerArenaProps> = ({
               <div className="flex items-center gap-2 min-w-0">
                 <span
                   className={`w-2.5 h-2.5 rounded-full shrink-0 ${
-                    localSide === 'host' ? 'bg-cyan-400' : 'bg-amber-400'
+                    effectiveSide === 'host' ? 'bg-cyan-400' : 'bg-amber-400'
                   }`}
                 />
                 <span className="text-xs sm:text-sm font-bold text-white truncate">
@@ -753,11 +885,11 @@ export const FlickSoccerArena: React.FC<FlickSoccerArenaProps> = ({
               </div>
 
               <div className="px-3 py-0.5 rounded-lg bg-slate-950/80 border border-white/10 font-mono text-base sm:text-lg font-extrabold text-white tabular-nums shrink-0">
-                <span className={localSide === 'host' ? 'text-cyan-300' : 'text-amber-300'}>
+                <span className={effectiveSide === 'host' ? 'text-cyan-300' : 'text-amber-300'}>
                   {localScore}
                 </span>
                 <span className="text-slate-500 mx-1.5">-</span>
-                <span className={localSide === 'host' ? 'text-amber-300' : 'text-cyan-300'}>
+                <span className={effectiveSide === 'host' ? 'text-amber-300' : 'text-cyan-300'}>
                   {opponentScore}
                 </span>
               </div>
@@ -768,7 +900,7 @@ export const FlickSoccerArena: React.FC<FlickSoccerArenaProps> = ({
                 </span>
                 <span
                   className={`w-2.5 h-2.5 rounded-full shrink-0 ${
-                    localSide === 'host' ? 'bg-amber-400' : 'bg-cyan-400'
+                    effectiveSide === 'host' ? 'bg-amber-400' : 'bg-cyan-400'
                   }`}
                 />
               </div>
@@ -778,6 +910,7 @@ export const FlickSoccerArena: React.FC<FlickSoccerArenaProps> = ({
             <div className="flex items-center justify-between gap-2 text-[11px] pt-1 border-t border-white/8">
               <span className="text-slate-400">
                 First to <span className="font-mono font-bold text-white">{match.targetGoals}</span>
+                {is2v2 ? ' · 2v2' : ''}
               </span>
 
               {match.phase === 'AIMING' ? (
@@ -788,7 +921,9 @@ export const FlickSoccerArena: React.FC<FlickSoccerArenaProps> = ({
                 >
                   {isMyTurn
                     ? 'Your Turn — Drag a puck to shoot!'
-                    : `${opponentName}'s Turn...`}
+                    : is2v2 && activePlayer
+                      ? `${activePlayer.name}'s Turn...`
+                      : `${opponentName}'s Turn...`}
                 </span>
               ) : match.phase === 'SIMULATING' ? (
                 <span className="font-semibold text-emerald-300">Shot in motion...</span>
@@ -808,6 +943,20 @@ export const FlickSoccerArena: React.FC<FlickSoccerArenaProps> = ({
                 {match.phase === 'AIMING' ? `${turnSeconds}s` : '--'}
               </span>
             </div>
+
+            {is2v2 && match.phase === 'AIMING' && activePlayer && (
+              <TeamTurnBanner
+                roleLabel="Shooter"
+                activePlayerName={activePlayer.name}
+                isMyTurn={isMyTurn && !isTakeoverActive}
+                isPartnerTurn={isPartnerTurn}
+                isAITeammateTurn={isAITeammateTurn}
+                isTakeoverActive={isTakeoverActive}
+                onAskForTurn={onAskForTurn}
+                onPlayAITurn={onPlayAITurn}
+                askPending={askPending}
+              />
+            )}
 
             {isOnline && connectionStatus !== 'connected' && (
               <div className="flex items-center justify-between gap-2 rounded-lg bg-rose-500/15 border border-rose-400/35 px-2.5 py-1 text-[11px] text-rose-200">
@@ -859,7 +1008,7 @@ export const FlickSoccerArena: React.FC<FlickSoccerArenaProps> = ({
                     GOAL! ⚽
                   </p>
                   <p className="text-sm font-semibold text-white mt-1">
-                    {match.lastGoalBy === localSide ? `${localName} (You)` : opponentName} scored!
+                    {match.lastGoalBy === effectiveSide ? `${localName}` : opponentName} scored!
                   </p>
                 </div>
               </div>
@@ -900,18 +1049,22 @@ export const FlickSoccerArena: React.FC<FlickSoccerArenaProps> = ({
 
               {recentTwoMessages.length > 0 && (
                 <div className="px-1 flex flex-col gap-0.5 max-h-[34px] overflow-hidden">
-                  {recentTwoMessages.map((m) => (
-                    <p key={m.id} className="text-[11px] text-slate-300 truncate leading-tight">
-                      <span
-                        className={`font-semibold ${
-                          m.senderSide === localSide ? 'text-cyan-300' : 'text-emerald-300'
-                        }`}
-                      >
-                        {m.senderSide === localSide ? 'You' : m.senderName}:
-                      </span>{' '}
-                      {m.text}
-                    </p>
-                  ))}
+                  {recentTwoMessages.map((m) => {
+                    const isMine =
+                      m.senderId && myId ? m.senderId === myId : m.senderSide === localSide;
+                    return (
+                      <p key={m.id} className="text-[11px] text-slate-300 truncate leading-tight">
+                        <span
+                          className={`font-semibold ${
+                            isMine ? 'text-cyan-300' : 'text-emerald-300'
+                          }`}
+                        >
+                          {isMine ? 'You' : m.senderName}:
+                        </span>{' '}
+                        {m.text}
+                      </p>
+                    );
+                  })}
                 </div>
               )}
 
@@ -956,7 +1109,8 @@ export const FlickSoccerArena: React.FC<FlickSoccerArenaProps> = ({
                   </p>
                 ) : (
                   messages.map((msg) => {
-                    const isMine = msg.senderSide === localSide;
+                    const isMine =
+                      msg.senderId && myId ? msg.senderId === myId : msg.senderSide === localSide;
                     const time = new Date(msg.timestamp).toLocaleTimeString([], {
                       hour: '2-digit',
                       minute: '2-digit',
@@ -1092,7 +1246,11 @@ export const FlickSoccerArena: React.FC<FlickSoccerArenaProps> = ({
               >
                 <RotateCcw className="w-4 h-4" />
                 <span>
-                  {isOnline && localRematchReady ? 'Waiting for Opponent...' : 'Play Again (Rematch)'}
+                  {isOnline && localRematchReady
+                    ? is2v2
+                      ? `Waiting for Players (${readyCount}/${humanPlayersCount})`
+                      : 'Waiting for Opponent...'
+                    : 'Play Again (Rematch)'}
                 </span>
               </button>
 

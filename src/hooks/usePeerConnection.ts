@@ -1,32 +1,97 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Peer, { DataConnection } from 'peerjs';
-import { ConnectionStatus, PeerMessage, PeerPingResult } from '../types/game';
+import { ConnectionStatus, JoinStage, PeerMessage, PeerPingResult } from '../types/game';
 
-const ROOM_PREFIX = 'hc-';
+const ROOM_PREFIX = 'bhaskar-arcade-v5-';
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const MAX_GUEST_CONNECTIONS = 3; // 1 Host + 3 Guests = 4 Human Players max
+const METERED_OPENRELAY_URL =
+  'https://openrelay.metered.ca/api/v1/turn/credentials?apiKey=openrelayproject';
+const CONNECT_TIMEOUT_MS = 12000;
 
-export const ICE_SERVERS: RTCIceServer[] = [
+export const FALLBACK_ICE_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' },
-  { urls: 'stun:stun2.l.google.com:19302' },
-  { urls: 'stun:global.stun.twilio.com:3478' },
   {
-    urls: 'turn:openrelay.metered.ca:80',
+    urls: 'turn:standard.relay.metered.ca:80',
     username: 'openrelayproject',
     credential: 'openrelayproject',
   },
   {
-    urls: 'turn:openrelay.metered.ca:443',
+    urls: 'turn:standard.relay.metered.ca:80?transport=tcp',
     username: 'openrelayproject',
     credential: 'openrelayproject',
   },
   {
-    urls: 'turns:openrelay.metered.ca:443?transport=tcp',
+    urls: 'turn:standard.relay.metered.ca:443',
+    username: 'openrelayproject',
+    credential: 'openrelayproject',
+  },
+  {
+    urls: 'turn:standard.relay.metered.ca:443?transport=tcp',
+    username: 'openrelayproject',
+    credential: 'openrelayproject',
+  },
+  {
+    urls: 'turns:standard.relay.metered.ca:443?transport=tcp',
     username: 'openrelayproject',
     credential: 'openrelayproject',
   },
 ];
+
+export const ICE_SERVERS: RTCIceServer[] = FALLBACK_ICE_SERVERS;
+
+export async function getIceServers(): Promise<RTCIceServer[]> {
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), 2800);
+
+  try {
+    const res = await fetch(METERED_OPENRELAY_URL, {
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    window.clearTimeout(timeoutId);
+
+    if (!res.ok) {
+      return FALLBACK_ICE_SERVERS;
+    }
+
+    const data: unknown = await res.json();
+    if (!Array.isArray(data) || data.length === 0) {
+      return FALLBACK_ICE_SERVERS;
+    }
+
+    const validServers = data.filter(
+      (entry): entry is RTCIceServer =>
+        Boolean(entry) &&
+        typeof entry === 'object' &&
+        'urls' in entry &&
+        Boolean((entry as RTCIceServer).urls)
+    );
+
+    if (validServers.length === 0) {
+      return FALLBACK_ICE_SERVERS;
+    }
+
+    // Always include fast Google STUN alongside fresh Metered TURN credentials
+    return [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' },
+      ...validServers,
+    ];
+  } catch {
+    window.clearTimeout(timeoutId);
+    return FALLBACK_ICE_SERVERS;
+  }
+}
+
+export function normalizeRoomCode(rawCode: string): string {
+  return rawCode
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 5);
+}
 
 export function generateRoomCode(): string {
   let code = '';
@@ -48,6 +113,7 @@ export function usePeerConnection({
   onPeerDisconnected,
 }: UsePeerConnectionOptions) {
   const [status, setStatus] = useState<ConnectionStatus>('idle');
+  const [joinStage, setJoinStage] = useState<JoinStage>('idle');
   const [roomCode, setRoomCode] = useState<string>('');
   const [role, setRole] = useState<'host' | 'guest' | null>(null);
   const [myPeerId, setMyPeerId] = useState<string>('');
@@ -59,6 +125,7 @@ export function usePeerConnection({
   const guestConnsRef = useRef<Map<string, DataConnection>>(new Map()); // Host -> Guests (up to 3)
   const roleRef = useRef<'host' | 'guest' | null>(null);
   const roomCodeRef = useRef<string>('');
+  const sessionNonceRef = useRef<number>(0);
   const lastPongRef = useRef<number>(Date.now());
   const guestLastPongRef = useRef<Map<string, number>>(new Map());
   const onMessageRef = useRef(onMessage);
@@ -67,6 +134,7 @@ export function usePeerConnection({
   const manualClosingRef = useRef(false);
   const signalingRetryRef = useRef<number | null>(null);
   const connectTimeoutRef = useRef<number | null>(null);
+  const iceCleanupRef = useRef<(() => void) | null>(null);
   const pendingPingTestsRef = useRef<
     Map<string, { startedAt: number; resolve: (rttMs: number) => void }>
   >(new Map());
@@ -94,6 +162,17 @@ export function usePeerConnection({
     if (connectTimeoutRef.current !== null) {
       window.clearTimeout(connectTimeoutRef.current);
       connectTimeoutRef.current = null;
+    }
+  }, []);
+
+  const clearIceMonitor = useCallback(() => {
+    if (iceCleanupRef.current) {
+      try {
+        iceCleanupRef.current();
+      } catch {
+        // Ignore cleanup failure
+      }
+      iceCleanupRef.current = null;
     }
   }, []);
 
@@ -186,9 +265,11 @@ export function usePeerConnection({
     return sentAny;
   }, []);
 
-  // Guest-side single connection to Host
+  // Guest-side single connection to Host with ICE monitoring
   const attachGuestToHostConnection = useCallback(
     (conn: DataConnection) => {
+      clearIceMonitor();
+
       if (hostConnRef.current && hostConnRef.current !== conn) {
         try {
           hostConnRef.current.close();
@@ -200,9 +281,72 @@ export function usePeerConnection({
       hostConnRef.current = conn;
       lastPongRef.current = Date.now();
 
+      let iceFailTimer: number | null = null;
+      let attachedPc: RTCPeerConnection | null = null;
+
+      const handleIceStateChange = () => {
+        if (!attachedPc || manualClosingRef.current || hostConnRef.current !== conn) {
+          return;
+        }
+        const iceState = attachedPc.iceConnectionState;
+        if (iceState === 'connected' || iceState === 'completed') {
+          if (iceFailTimer !== null) {
+            window.clearTimeout(iceFailTimer);
+            iceFailTimer = null;
+          }
+        } else if (iceState === 'failed') {
+          clearConnectTimeout();
+          setJoinStage('error');
+          setError('TURN/ICE link failed across networks. Check "Ping / Test" and tap Retry.');
+          setStatus('disconnected');
+        } else if (iceState === 'disconnected' && !conn.open) {
+          if (iceFailTimer === null) {
+            iceFailTimer = window.setTimeout(() => {
+              if (
+                hostConnRef.current === conn &&
+                !conn.open &&
+                !manualClosingRef.current
+              ) {
+                setStatus('reconnecting');
+              }
+            }, 2500);
+          }
+        }
+      };
+
+      const bindIceMonitor = () => {
+        const pc = (conn as unknown as { peerConnection?: RTCPeerConnection }).peerConnection;
+        if (pc && pc !== attachedPc) {
+          attachedPc = pc;
+          pc.addEventListener('iceconnectionstatechange', handleIceStateChange);
+        }
+      };
+
+      bindIceMonitor();
+      const bindPollId = window.setInterval(() => {
+        if (attachedPc || conn.open || hostConnRef.current !== conn) {
+          window.clearInterval(bindPollId);
+          return;
+        }
+        bindIceMonitor();
+      }, 150);
+
+      iceCleanupRef.current = () => {
+        window.clearInterval(bindPollId);
+        if (iceFailTimer !== null) {
+          window.clearTimeout(iceFailTimer);
+          iceFailTimer = null;
+        }
+        if (attachedPc) {
+          attachedPc.removeEventListener('iceconnectionstatechange', handleIceStateChange);
+          attachedPc = null;
+        }
+      };
+
       const handleOpen = () => {
         clearConnectTimeout();
         lastPongRef.current = Date.now();
+        setJoinStage('syncing');
         setStatus('connected');
         setConnectedPeersCount(1);
         setError(null);
@@ -219,6 +363,14 @@ export function usePeerConnection({
         if (!raw || typeof raw !== 'object') return;
         const msg = raw as PeerMessage;
         lastPongRef.current = Date.now();
+
+        if (
+          msg.type === 'ROSTER_UPDATE' ||
+          msg.type === 'SETTINGS_UPDATE' ||
+          msg.type === 'FULL_STATE_SYNC'
+        ) {
+          setJoinStage('ready');
+        }
 
         if (msg.type === 'PING') {
           try {
@@ -251,6 +403,7 @@ export function usePeerConnection({
         }
         if (msg.type === 'ROOM_FULL') {
           clearConnectTimeout();
+          setJoinStage('error');
           setError('Room is full (maximum 4 human players).');
           setStatus('disconnected');
           setConnectedPeersCount(0);
@@ -266,6 +419,7 @@ export function usePeerConnection({
       });
 
       conn.on('close', () => {
+        clearIceMonitor();
         if (!manualClosingRef.current && hostConnRef.current === conn) {
           setStatus('disconnected');
           setConnectedPeersCount(0);
@@ -273,13 +427,15 @@ export function usePeerConnection({
       });
 
       conn.on('error', () => {
+        clearIceMonitor();
         if (!manualClosingRef.current && hostConnRef.current === conn) {
+          setJoinStage('error');
           setStatus('disconnected');
           setConnectedPeersCount(0);
         }
       });
     },
-    [clearConnectTimeout]
+    [clearConnectTimeout, clearIceMonitor]
   );
 
   // Host-side incoming guest connection (up to 3 guests)
@@ -393,9 +549,11 @@ export function usePeerConnection({
   );
 
   const cleanupPeer = useCallback(() => {
+    sessionNonceRef.current += 1;
     manualClosingRef.current = true;
     clearSignalingRetry();
     clearConnectTimeout();
+    clearIceMonitor();
 
     if (hostConnRef.current) {
       try {
@@ -426,6 +584,7 @@ export function usePeerConnection({
     }
 
     setStatus('idle');
+    setJoinStage('idle');
     setRole(null);
     roleRef.current = null;
     setRoomCode('');
@@ -433,60 +592,70 @@ export function usePeerConnection({
     setMyPeerId('');
     setConnectedPeersCount(0);
     setError(null);
-  }, [clearConnectTimeout, clearSignalingRetry]);
+  }, [clearConnectTimeout, clearIceMonitor, clearSignalingRetry]);
 
   const createRoom = useCallback(
     (customCode?: string): string => {
       cleanupPeer();
       manualClosingRef.current = false;
+      const mySession = ++sessionNonceRef.current;
 
-      const code = (customCode || generateRoomCode()).toUpperCase();
+      const code = normalizeRoomCode(customCode || generateRoomCode()) || generateRoomCode();
       setRoomCode(code);
       roomCodeRef.current = code;
       setRole('host');
       roleRef.current = 'host';
       setMyPeerId('host');
       setStatus('connecting');
+      setJoinStage('idle');
       setError(null);
 
-      const peer = new Peer(`${ROOM_PREFIX}${code}`, {
-        debug: 0,
-        config: {
-          iceServers: ICE_SERVERS,
-          iceCandidatePoolSize: 10,
-        },
-      });
-      peerRef.current = peer;
-
-      peer.on('open', () => {
-        clearSignalingRetry();
-        if (syncHostOpenCount() === 0) {
-          setStatus('connecting');
-        }
-      });
-
-      peer.on('connection', (incomingConn) => {
-        attachHostIncomingGuest(incomingConn);
-      });
-
-      peer.on('disconnected', () => {
-        if (!manualClosingRef.current) {
-          setStatus((prev) => (prev === 'connected' ? 'connected' : 'reconnecting'));
-          startSignalingRetry(peer);
-        }
-      });
-
-      peer.on('error', (err) => {
-        if (manualClosingRef.current) return;
-        const type = (err as { type?: string })?.type;
-        if (type === 'unavailable-id') {
-          const retryCode = generateRoomCode();
-          setTimeout(() => createRoom(retryCode), 50);
+      void (async () => {
+        const iceServers = await getIceServers();
+        if (manualClosingRef.current || sessionNonceRef.current !== mySession) {
           return;
         }
-        setError('Network connection interrupted. Tap Retry Connection to try again.');
-        setStatus('disconnected');
-      });
+
+        const peer = new Peer(`${ROOM_PREFIX}${code}`, {
+          debug: 0,
+          pingInterval: 5000,
+          config: {
+            iceServers,
+            iceCandidatePoolSize: 4,
+          },
+        });
+        peerRef.current = peer;
+
+        peer.on('open', () => {
+          clearSignalingRetry();
+          if (syncHostOpenCount() === 0) {
+            setStatus('connecting');
+          }
+        });
+
+        peer.on('connection', (incomingConn) => {
+          attachHostIncomingGuest(incomingConn);
+        });
+
+        peer.on('disconnected', () => {
+          if (!manualClosingRef.current) {
+            setStatus((prev) => (prev === 'connected' ? 'connected' : 'reconnecting'));
+            startSignalingRetry(peer);
+          }
+        });
+
+        peer.on('error', (err) => {
+          if (manualClosingRef.current) return;
+          const type = (err as { type?: string })?.type;
+          if (type === 'unavailable-id') {
+            const retryCode = generateRoomCode();
+            window.setTimeout(() => createRoom(retryCode), 60);
+            return;
+          }
+          setError('Network connection interrupted. Tap Retry Connection to try again.');
+          setStatus('disconnected');
+        });
+      })();
 
       return code;
     },
@@ -500,88 +669,116 @@ export function usePeerConnection({
   );
 
   const connectToHost = useCallback(
-    (peer: Peer, targetCode: string, attempt = 1) => {
+    (peer: Peer, targetCode: string) => {
       clearConnectTimeout();
-      setStatus(attempt > 1 ? 'reconnecting' : 'connecting');
-      if (attempt === 1) {
-        setError(null);
-      }
+      setJoinStage('ice');
+      setStatus('connecting');
+      setError(null);
 
-      const conn = peer.connect(`${ROOM_PREFIX}${targetCode}`, {
+      const normalizedCode = normalizeRoomCode(targetCode);
+      const conn = peer.connect(`${ROOM_PREFIX}${normalizedCode}`, {
         reliable: true,
         serialization: 'json',
       });
       attachGuestToHostConnection(conn);
 
-      // 10-second timeout fallback: auto-retry once, then expose Retry Connection
+      // Strict 12-second connection timeout across Wi-Fi / Mobile Data
       connectTimeoutRef.current = window.setTimeout(() => {
         if (hostConnRef.current === conn && !conn.open && !manualClosingRef.current) {
-          if (attempt === 1 && !peer.destroyed) {
-            setError('Connection taking longer than 10s — retrying handshake...');
-            connectToHost(peer, targetCode, 2);
-          } else {
-            setError('Could not reach room over mobile network. Tap Retry Connection.');
-            setStatus('disconnected');
+          clearIceMonitor();
+          try {
+            conn.close();
+          } catch {
+            // Ignore close errors
           }
+          setJoinStage('error');
+          setError(
+            'Could not connect within 12s across networks. Ask Host to stay in the room or run Ping / Test, then tap Retry.'
+          );
+          setStatus('disconnected');
         }
-      }, 10000);
+      }, CONNECT_TIMEOUT_MS);
     },
-    [attachGuestToHostConnection, clearConnectTimeout]
+    [attachGuestToHostConnection, clearConnectTimeout, clearIceMonitor]
   );
 
   const joinRoom = useCallback(
     (rawCode: string) => {
-      const code = rawCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5);
+      const code = normalizeRoomCode(rawCode);
       if (code.length !== 5) {
+        setJoinStage('error');
         setError('Enter a valid 5-character room code.');
         return;
       }
 
       cleanupPeer();
       manualClosingRef.current = false;
+      const mySession = ++sessionNonceRef.current;
 
       setRoomCode(code);
       roomCodeRef.current = code;
       setRole('guest');
       roleRef.current = 'guest';
       setStatus('connecting');
+      setJoinStage('signaling');
       setError(null);
 
-      const peer = new Peer({
-        debug: 0,
-        config: {
-          iceServers: ICE_SERVERS,
-          iceCandidatePoolSize: 10,
-        },
-      });
-      peerRef.current = peer;
-
-      peer.on('open', (id) => {
-        clearSignalingRetry();
-        setMyPeerId(id);
-        if (!hostConnRef.current || !hostConnRef.current.open) {
-          connectToHost(peer, code, 1);
+      // Guard if signaling itself hangs beyond 12s before opening
+      connectTimeoutRef.current = window.setTimeout(() => {
+        if (!hostConnRef.current?.open && !manualClosingRef.current && sessionNonceRef.current === mySession) {
+          setJoinStage('error');
+          setError('Signaling timed out (12s). Check internet connection and tap Retry.');
+          setStatus('disconnected');
         }
-      });
+      }, CONNECT_TIMEOUT_MS);
 
-      peer.on('disconnected', () => {
-        if (!manualClosingRef.current) {
-          setStatus((prev) => (prev === 'connected' ? 'connected' : 'reconnecting'));
-          startSignalingRetry(peer);
+      void (async () => {
+        const iceServers = await getIceServers();
+        if (manualClosingRef.current || sessionNonceRef.current !== mySession) {
+          return;
         }
-      });
 
-      peer.on('error', (err) => {
-        if (manualClosingRef.current) return;
-        const type = (err as { type?: string })?.type;
-        if (type === 'peer-not-found') {
+        const peer = new Peer({
+          debug: 0,
+          pingInterval: 5000,
+          config: {
+            iceServers,
+            iceCandidatePoolSize: 4,
+          },
+        });
+        peerRef.current = peer;
+
+        peer.on('open', (id) => {
+          if (manualClosingRef.current || sessionNonceRef.current !== mySession) {
+            return;
+          }
+          clearSignalingRetry();
+          setMyPeerId(id);
+          if (!hostConnRef.current || !hostConnRef.current.open) {
+            connectToHost(peer, code);
+          }
+        });
+
+        peer.on('disconnected', () => {
+          if (!manualClosingRef.current) {
+            setStatus((prev) => (prev === 'connected' ? 'connected' : 'reconnecting'));
+            startSignalingRetry(peer);
+          }
+        });
+
+        peer.on('error', (err) => {
+          if (manualClosingRef.current) return;
           clearConnectTimeout();
-          setError(`Room "${code}" was not found. Check the code and tap Retry Connection.`);
-        } else {
-          setError('Connection error on mobile network. Tap Retry Connection.');
-        }
-        setStatus('disconnected');
-      });
+          const type = (err as { type?: string })?.type;
+          setJoinStage('error');
+          if (type === 'peer-not-found') {
+            setError(`Room "${code}" was not found. Verify the 5-letter code and tap Retry.`);
+          } else {
+            setError('Could not establish network tunnel. Run Ping / Test or tap Retry.');
+          }
+          setStatus('disconnected');
+        });
+      })();
     },
     [cleanupPeer, clearConnectTimeout, clearSignalingRetry, connectToHost, startSignalingRetry]
   );
@@ -609,7 +806,7 @@ export function usePeerConnection({
     }
 
     if (activeRole === 'guest') {
-      connectToHost(peer, code, 1);
+      connectToHost(peer, code);
     } else {
       const openCount = syncHostOpenCount();
       setStatus(openCount > 0 ? 'connected' : 'connecting');
@@ -738,6 +935,7 @@ export function usePeerConnection({
 
   return {
     status,
+    joinStage,
     roomCode,
     role,
     myPeerId,

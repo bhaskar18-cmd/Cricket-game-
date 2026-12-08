@@ -7,6 +7,7 @@ import { LudoArena } from './components/LudoArena';
 import { MatchArena } from './components/MatchArena';
 import { PostMatchModal } from './components/PostMatchModal';
 import { TossScreen } from './components/TossScreen';
+import { TurnHandoverModal } from './components/TeamTurnBanner';
 import { WordBricksArena } from './components/WordBricksArena';
 import { usePeerConnection } from './hooks/usePeerConnection';
 import {
@@ -23,8 +24,10 @@ import {
   DotsGridSize,
   DotsLineOrientation,
   DotsMatchState,
+  GameTeamMode,
   HandNumber,
   LudoMatchState,
+  LudoMode,
   LudoPlayerCount,
   LudoTokensPerPlayer,
   MatchFormat,
@@ -38,6 +41,8 @@ import {
   SoccerPhase,
   SoccerPuck,
   SoccerTargetGoals,
+  TeamId,
+  TurnHandoverRequest,
   WicketOption,
   WordLength,
   WordRuleMode,
@@ -53,6 +58,7 @@ import {
 } from './utils/bricksEngine';
 import { applyDotsMove, createInitialDotsState } from './utils/dotsEngine';
 import {
+  assign2v2InningsPlayers,
   createDefaultCricketSlots,
   createInitialMatchState,
   createRematchState,
@@ -71,6 +77,13 @@ import {
 } from './utils/ludoEngine';
 import { createInitialSoccerState, createKickoffFormation } from './utils/soccerPhysics';
 import { soundEngine } from './utils/sound';
+import {
+  advanceTurnSlotToSide,
+  getLocalTeamSide,
+  getPlayerAtTurnSlot,
+  getTurnSideForSlot,
+  hasHumanOnTeam,
+} from './utils/teamUtils';
 
 const NAME_STORAGE_KEY = 'hcp_player_name';
 
@@ -91,11 +104,18 @@ export default function App() {
   const [onlineMode, setOnlineMode] = useState<'none' | 'create' | 'join'>('none');
   const [joinCodeInput, setJoinCodeInput] = useState<string>('');
   const [cricketTeamMode, setCricketTeamMode] = useState<CricketTeamMode>('1v1');
+  const [soccerTeamMode, setSoccerTeamMode] = useState<GameTeamMode>('1v1');
+  const [dotsTeamMode, setDotsTeamMode] = useState<GameTeamMode>('1v1');
+  const [bricksTeamMode, setBricksTeamMode] = useState<GameTeamMode>('1v1');
+  const [ludoMode, setLudoMode] = useState<LudoMode>('ffa');
   const [cricketSlots, setCricketSlots] = useState<CricketLobbySlot[]>(() =>
     createDefaultCricketSlots(getStoredPlayerName() || 'Host')
   );
   const [pendingSwapRequest, setPendingSwapRequest] = useState<CricketSwapRequest | null>(null);
   const [swapStatusBanner, setSwapStatusBanner] = useState<string | null>(null);
+  const [pendingHandoverRequest, setPendingHandoverRequest] =
+    useState<TurnHandoverRequest | null>(null);
+  const [askTurnPending, setAskTurnPending] = useState<boolean>(false);
   const [matchFormat, setMatchFormat] = useState<MatchFormat>('unlimited');
   const [maxWickets, setMaxWickets] = useState<WicketOption>(3);
   const [maxOvers, setMaxOvers] = useState<OversOption>(5);
@@ -128,8 +148,13 @@ export default function App() {
   // Refs for async timers, stable callbacks, & authoritative Host pick storage
   const activeGameRef = useRef<ActiveGame>(activeGame);
   const cricketTeamModeRef = useRef<CricketTeamMode>(cricketTeamMode);
+  const soccerTeamModeRef = useRef<GameTeamMode>(soccerTeamMode);
+  const dotsTeamModeRef = useRef<GameTeamMode>(dotsTeamMode);
+  const bricksTeamModeRef = useRef<GameTeamMode>(bricksTeamMode);
+  const ludoModeRef = useRef<LudoMode>(ludoMode);
   const cricketSlotsRef = useRef<CricketLobbySlot[]>(cricketSlots);
   const pendingHostSwapsRef = useRef<Map<string, CricketSwapRequest>>(new Map());
+  const pendingHostHandoversRef = useRef<Map<string, TurnHandoverRequest>>(new Map());
   const matchRef = useRef<MatchState | null>(null);
   const soccerMatchRef = useRef<SoccerMatchState | null>(null);
   const dotsMatchRef = useRef<DotsMatchState | null>(null);
@@ -137,7 +162,8 @@ export default function App() {
   const ludoMatchRef = useRef<LudoMatchState | null>(null);
   const lastLudoSoundSeqRef = useRef<number>(0);
   const localBricksSecretRef = useRef<BricksSecretSetup | null>(null);
-  const aiBricksSecretRef = useRef<BricksSecretSetup | null>(null);
+  const aiTeamASecretRef = useRef<BricksSecretSetup | null>(null);
+  const aiTeamBSecretRef = useRef<BricksSecretSetup | null>(null);
   const bricksSeqRef = useRef<number>(0);
   const playerNameRef = useRef<string>(playerName);
   const opponentNameRef = useRef<string | null>(opponentName);
@@ -166,6 +192,22 @@ export default function App() {
   useEffect(() => {
     cricketTeamModeRef.current = cricketTeamMode;
   }, [cricketTeamMode]);
+
+  useEffect(() => {
+    soccerTeamModeRef.current = soccerTeamMode;
+  }, [soccerTeamMode]);
+
+  useEffect(() => {
+    dotsTeamModeRef.current = dotsTeamMode;
+  }, [dotsTeamMode]);
+
+  useEffect(() => {
+    bricksTeamModeRef.current = bricksTeamMode;
+  }, [bricksTeamMode]);
+
+  useEffect(() => {
+    ludoModeRef.current = ludoMode;
+  }, [ludoMode]);
 
   useEffect(() => {
     cricketSlotsRef.current = cricketSlots;
@@ -335,7 +377,13 @@ export default function App() {
       if (state.phase === 'MATCH_OVER') {
         const mySeat = state.seats.find((s) => s.playerId === myId);
         scheduleTimer(() => {
-          if (mySeat && state.finishOrder[0] === mySeat.color) {
+          if (state.ludoMode === '2v2' && state.winningTeam) {
+            if (mySeat?.team === state.winningTeam) {
+              soundEngine.playVictory();
+            } else {
+              soundEngine.playDefeat();
+            }
+          } else if (mySeat && state.finishOrder[0] === mySeat.color) {
             soundEngine.playVictory();
           } else {
             soundEngine.playDefeat();
@@ -490,13 +538,25 @@ export default function App() {
                   }
                 : null;
               const syncedSoccer = hasActiveSoccer
-                ? { ...activeSoccer, guestName: firstGuestName }
+                ? {
+                    ...activeSoccer,
+                    guestName:
+                      activeSoccer.teamMode === '2v2' ? 'Team B' : firstGuestName,
+                  }
                 : null;
               const syncedDots = hasActiveDots
-                ? { ...activeDots, guestName: firstGuestName }
+                ? {
+                    ...activeDots,
+                    guestName:
+                      activeDots.teamMode === '2v2' ? 'Team B' : firstGuestName,
+                  }
                 : null;
               const syncedBricks = hasActiveBricks
-                ? { ...activeBricks, guestName: firstGuestName }
+                ? {
+                    ...activeBricks,
+                    guestName:
+                      activeBricks.teamMode === '2v2' ? 'Team B' : firstGuestName,
+                  }
                 : null;
               if (syncedCricket) setMatch(syncedCricket);
               if (syncedSoccer) setSoccerMatch(syncedSoccer);
@@ -508,6 +568,10 @@ export default function App() {
                   activeGame: activeGameRef.current,
                   players: roster,
                   cricketTeamMode: cricketTeamModeRef.current,
+                  soccerTeamMode: soccerTeamModeRef.current,
+                  dotsTeamMode: dotsTeamModeRef.current,
+                  bricksTeamMode: bricksTeamModeRef.current,
+                  ludoMode: ludoModeRef.current,
                   cricketSlots: cricketSlotsRef.current,
                   cricketState: syncedCricket,
                   soccerState: syncedSoccer,
@@ -523,6 +587,10 @@ export default function App() {
                   type: 'SETTINGS_UPDATE',
                   activeGame: activeGameRef.current,
                   cricketTeamMode: cricketTeamModeRef.current,
+                  soccerTeamMode: soccerTeamModeRef.current,
+                  dotsTeamMode: dotsTeamModeRef.current,
+                  bricksTeamMode: bricksTeamModeRef.current,
+                  ludoMode: ludoModeRef.current,
                   cricketSlots: cricketSlotsRef.current,
                   format: matchFormatRef.current,
                   maxWickets: maxWicketsRef.current,
@@ -556,6 +624,10 @@ export default function App() {
         case 'SETTINGS_UPDATE': {
           setActiveGame(msg.activeGame);
           setCricketTeamMode(msg.cricketTeamMode);
+          if (msg.soccerTeamMode) setSoccerTeamMode(msg.soccerTeamMode);
+          if (msg.dotsTeamMode) setDotsTeamMode(msg.dotsTeamMode);
+          if (msg.bricksTeamMode) setBricksTeamMode(msg.bricksTeamMode);
+          if (msg.ludoMode) setLudoMode(msg.ludoMode);
           if (msg.cricketSlots) {
             cricketSlotsRef.current = msg.cricketSlots;
             setCricketSlots(msg.cricketSlots);
@@ -675,6 +747,37 @@ export default function App() {
           break;
         }
 
+        case 'CRICKET_BAT_FOR_AI': {
+          if (role === 'host') {
+            const curr = matchRef.current;
+            if (!curr || curr.phase !== 'PLAYING' || curr.teamMode !== '2v2') break;
+            const batSide = curr.battingSide;
+            const senderSide = getLocalCricketSide(curr, msg.playerId, 'guest');
+            const activeStriker = curr.teamPlayers?.find(
+              (p) => p.id === curr.strikerId
+            );
+            const batLocked =
+              batSide === 'host' ? curr.hostLocked : curr.guestLocked;
+            if (senderSide !== batSide || !activeStriker?.isAI || batLocked) break;
+
+            setMatch((prev) =>
+              prev ? { ...prev, batForAITakeover: msg.enabled } : prev
+            );
+            sendMessageRef.current({
+              type: 'CRICKET_BAT_FOR_AI',
+              playerId: msg.playerId,
+              enabled: msg.enabled,
+            });
+            soundEngine.playTap();
+          } else {
+            setMatch((prev) =>
+              prev ? { ...prev, batForAITakeover: msg.enabled } : prev
+            );
+            soundEngine.playTap();
+          }
+          break;
+        }
+
         case 'CRICKET_BOWL_FOR_AI': {
           if (role === 'host') {
             const curr = matchRef.current;
@@ -706,9 +809,213 @@ export default function App() {
           break;
         }
 
+        case 'CRICKET_STATE_SYNC': {
+          if (role === 'host') break;
+          setMatch(msg.state);
+          break;
+        }
+
+        case 'SOCCER_STATE_SYNC': {
+          if (role === 'host') break;
+          setSoccerMatch(msg.state);
+          break;
+        }
+
+        case 'DOTS_STATE_SYNC': {
+          if (role === 'host') break;
+          setDotsMatch(msg.state);
+          break;
+        }
+
+        case 'BRICKS_STATE_SYNC': {
+          if (role === 'host') break;
+          setBricksMatch(msg.state);
+          break;
+        }
+
+        case 'TURN_HANDOVER_REQUEST': {
+          if (role === 'host') {
+            pendingHostHandoversRef.current.set(msg.request.requestId, msg.request);
+            if (msg.request.toPlayerId === 'host') {
+              setPendingHandoverRequest(msg.request);
+              soundEngine.playChatPop();
+            } else {
+              sendMessageRef.current(msg, msg.request.toPlayerId);
+            }
+          } else {
+            setPendingHandoverRequest(msg.request);
+            soundEngine.playChatPop();
+          }
+          break;
+        }
+
+        case 'TURN_HANDOVER_RESPONSE': {
+          if (role === 'host') {
+            const req = pendingHostHandoversRef.current.get(msg.requestId);
+            pendingHostHandoversRef.current.delete(msg.requestId);
+            if (!req) break;
+
+            if (msg.accepted) {
+              if (req.game === 'cricket') {
+                const curr = matchRef.current;
+                if (curr && curr.phase === 'PLAYING' && curr.teamMode === '2v2') {
+                  const batTeam: TeamId = curr.battingSide === 'host' ? 'A' : 'B';
+                  const isReqBatting = req.team === batTeam;
+                  const nextState: MatchState = isReqBatting
+                    ? {
+                        ...curr,
+                        strikerId: req.fromPlayerId,
+                        nonStrikerId: curr.strikerId,
+                      }
+                    : {
+                        ...curr,
+                        activeBowlerId: req.fromPlayerId,
+                      };
+                  matchRef.current = nextState;
+                  setMatch(nextState);
+                  sendMessageRef.current({ type: 'CRICKET_STATE_SYNC', state: nextState });
+                }
+              } else if (req.game === 'soccer') {
+                const curr = soccerMatchRef.current;
+                if (curr && curr.phase === 'AIMING' && curr.teamMode === '2v2') {
+                  const nextState: SoccerMatchState = {
+                    ...curr,
+                    activeTurnPlayerId: req.fromPlayerId,
+                    aiTakeoverPlayerId: null,
+                  };
+                  soccerMatchRef.current = nextState;
+                  setSoccerMatch(nextState);
+                  sendMessageRef.current({ type: 'SOCCER_STATE_SYNC', state: nextState });
+                }
+              } else if (req.game === 'dots') {
+                const curr = dotsMatchRef.current;
+                if (curr && curr.phase === 'PLAYING' && curr.teamMode === '2v2') {
+                  const nextState: DotsMatchState = {
+                    ...curr,
+                    activeTurnPlayerId: req.fromPlayerId,
+                    aiTakeoverPlayerId: null,
+                  };
+                  dotsMatchRef.current = nextState;
+                  setDotsMatch(nextState);
+                  sendMessageRef.current({ type: 'DOTS_STATE_SYNC', state: nextState });
+                }
+              } else if (req.game === 'bricks') {
+                const curr = bricksMatchRef.current;
+                if (curr && curr.phase === 'PLAYING' && curr.teamMode === '2v2') {
+                  const nextState: BricksMatchState = {
+                    ...curr,
+                    activeTurnPlayerId: req.fromPlayerId,
+                    aiTakeoverPlayerId: null,
+                  };
+                  bricksMatchRef.current = nextState;
+                  setBricksMatch(nextState);
+                  sendMessageRef.current({ type: 'BRICKS_STATE_SYNC', state: nextState });
+                }
+              } else if (req.game === 'ludo') {
+                const curr = ludoMatchRef.current;
+                if (curr && curr.phase === 'PLAYING' && curr.ludoMode === '2v2') {
+                  const nextState: LudoMatchState = {
+                    ...curr,
+                    activeTurnOverridePlayerId: req.fromPlayerId,
+                    aiTakeoverPlayerId: null,
+                  };
+                  ludoMatchRef.current = nextState;
+                  setLudoMatch(nextState);
+                  sendMessageRef.current({ type: 'LUDO_STATE_SYNC', state: nextState });
+                }
+              }
+            }
+
+            if (req.fromPlayerId === 'host') {
+              setAskTurnPending(false);
+            } else {
+              sendMessageRef.current(msg, req.fromPlayerId);
+            }
+          } else {
+            setAskTurnPending(false);
+          }
+          soundEngine.playTap();
+          break;
+        }
+
+        case 'PLAY_AI_TURN': {
+          if (role !== 'host') break;
+          soundEngine.playTap();
+          if (msg.game === 'soccer') {
+            const curr = soccerMatchRef.current;
+            if (!curr || curr.phase !== 'AIMING' || curr.teamMode !== '2v2') break;
+            const activePlayer = curr.teamPlayers?.find(
+              (p) => p.id === (curr.activeTurnPlayerId ?? '')
+            ) ?? getPlayerAtTurnSlot(curr.teamPlayers, curr.turnSlotIndex);
+            const requester = curr.teamPlayers?.find((p) => p.id === msg.playerId);
+            if (!activePlayer?.isAI || !requester || requester.isAI || requester.team !== activePlayer.team) {
+              break;
+            }
+            const nextState: SoccerMatchState = {
+              ...curr,
+              aiTakeoverPlayerId: msg.playerId,
+            };
+            soccerMatchRef.current = nextState;
+            setSoccerMatch(nextState);
+            sendMessageRef.current({ type: 'SOCCER_STATE_SYNC', state: nextState });
+          } else if (msg.game === 'dots') {
+            const curr = dotsMatchRef.current;
+            if (!curr || curr.phase !== 'PLAYING' || curr.teamMode !== '2v2') break;
+            const activePlayer = curr.teamPlayers?.find(
+              (p) => p.id === (curr.activeTurnPlayerId ?? '')
+            ) ?? getPlayerAtTurnSlot(curr.teamPlayers, curr.turnSlotIndex);
+            const requester = curr.teamPlayers?.find((p) => p.id === msg.playerId);
+            if (!activePlayer?.isAI || !requester || requester.isAI || requester.team !== activePlayer.team) {
+              break;
+            }
+            const nextState: DotsMatchState = {
+              ...curr,
+              aiTakeoverPlayerId: msg.playerId,
+            };
+            dotsMatchRef.current = nextState;
+            setDotsMatch(nextState);
+            sendMessageRef.current({ type: 'DOTS_STATE_SYNC', state: nextState });
+          } else if (msg.game === 'bricks') {
+            const curr = bricksMatchRef.current;
+            if (!curr || curr.phase !== 'PLAYING' || curr.teamMode !== '2v2') break;
+            const activePlayer = curr.teamPlayers?.find(
+              (p) => p.id === (curr.activeTurnPlayerId ?? '')
+            ) ?? getPlayerAtTurnSlot(curr.teamPlayers, curr.turnSlotIndex);
+            const requester = curr.teamPlayers?.find((p) => p.id === msg.playerId);
+            if (!activePlayer?.isAI || !requester || requester.isAI || requester.team !== activePlayer.team) {
+              break;
+            }
+            const nextState: BricksMatchState = {
+              ...curr,
+              aiTakeoverPlayerId: msg.playerId,
+            };
+            bricksMatchRef.current = nextState;
+            setBricksMatch(nextState);
+            sendMessageRef.current({ type: 'BRICKS_STATE_SYNC', state: nextState });
+          } else if (msg.game === 'ludo') {
+            const curr = ludoMatchRef.current;
+            if (!curr || curr.phase !== 'PLAYING' || curr.ludoMode !== '2v2') break;
+            const activeSeat = curr.seats[curr.currentTurnIndex];
+            const requesterSeat = curr.seats.find((s) => s.playerId === msg.playerId);
+            if (!activeSeat?.isAI || !requesterSeat || requesterSeat.isAI || requesterSeat.team !== activeSeat.team) {
+              break;
+            }
+            const nextState: LudoMatchState = {
+              ...curr,
+              aiTakeoverPlayerId: msg.playerId,
+            };
+            ludoMatchRef.current = nextState;
+            setLudoMatch(nextState);
+            sendMessageRef.current({ type: 'LUDO_STATE_SYNC', state: nextState });
+          }
+          break;
+        }
+
         case 'SWITCH_GAME': {
           clearTimers();
           setIncomingSoccerShot(null);
+          setPendingHandoverRequest(null);
+          setAskTurnPending(false);
 
           if (role === 'host') {
             // Relay guest-initiated game switch authoritatively to all peers
@@ -724,6 +1031,8 @@ export default function App() {
                 nextSoccer ??
                 createInitialSoccerState({
                   mode: 'online',
+                  teamMode: soccerTeamModeRef.current,
+                  teamSlots: cricketSlotsRef.current,
                   aiDifficulty: aiDifficultyRef.current,
                   targetGoals: soccerTargetGoalsRef.current,
                   hostName: playerNameRef.current || 'Host',
@@ -738,6 +1047,8 @@ export default function App() {
                 nextDots ??
                 createInitialDotsState({
                   mode: 'online',
+                  teamMode: dotsTeamModeRef.current,
+                  teamSlots: cricketSlotsRef.current,
                   aiDifficulty: aiDifficultyRef.current,
                   gridSize: dotsGridSizeRef.current,
                   hostName: playerNameRef.current || 'Host',
@@ -752,6 +1063,8 @@ export default function App() {
                 nextBricks ??
                 createInitialBricksState({
                   mode: 'online',
+                  teamMode: bricksTeamModeRef.current,
+                  teamSlots: cricketSlotsRef.current,
                   aiDifficulty: aiDifficultyRef.current,
                   wordLength: bricksWordLengthRef.current,
                   wordRule: bricksWordRuleRef.current,
@@ -759,8 +1072,24 @@ export default function App() {
                   guestName: opponentNameRef.current || 'Guest',
                   firstTurnSide: 'host',
                 });
+              if (nextBricks.teamMode === '2v2') {
+                if (!hasHumanOnTeam(nextBricks.teamPlayers, 'A') && !aiTeamASecretRef.current) {
+                  aiTeamASecretRef.current = createAISecretSetup(nextBricks.wordLength);
+                }
+                if (!hasHumanOnTeam(nextBricks.teamPlayers, 'B') && !aiTeamBSecretRef.current) {
+                  aiTeamBSecretRef.current = createAISecretSetup(nextBricks.wordLength);
+                }
+              }
               setBricksMatch(nextBricks);
-              if (!nextBricks.hostReady) {
+              const myBricksSide = getLocalTeamSide(
+                nextBricks.teamMode,
+                nextBricks.teamPlayers,
+                myId,
+                localSide
+              );
+              const myTeamReady =
+                myBricksSide === 'host' ? nextBricks.hostReady : nextBricks.guestReady;
+              if (!myTeamReady) {
                 localBricksSecretRef.current = null;
                 setLocalBricksSecret(null);
               }
@@ -771,6 +1100,8 @@ export default function App() {
                 lastLudoSoundSeqRef.current = 0;
                 nextLudo = createInitialLudoState({
                   mode: 'online',
+                  ludoMode: ludoModeRef.current,
+                  teamSlots: cricketSlotsRef.current,
                   aiDifficulty: aiDifficultyRef.current,
                   playerCount: ludoPlayerCountRef.current,
                   tokensPerPlayer: ludoTokensPerPlayerRef.current,
@@ -828,12 +1159,20 @@ export default function App() {
             if (msg.bricksState !== undefined) {
               const incomingBricks = msg.bricksState ?? null;
               setBricksMatch(incomingBricks);
-              if (
-                !incomingBricks ||
-                (localSide === 'host' ? !incomingBricks.hostReady : !incomingBricks.guestReady)
-              ) {
+              if (!incomingBricks) {
                 localBricksSecretRef.current = null;
                 setLocalBricksSecret(null);
+              } else {
+                const myBricksSide = getLocalTeamSide(
+                  incomingBricks.teamMode,
+                  incomingBricks.teamPlayers,
+                  myId,
+                  localSide
+                );
+                if (myBricksSide === 'host' ? !incomingBricks.hostReady : !incomingBricks.guestReady) {
+                  localBricksSecretRef.current = null;
+                  setLocalBricksSecret(null);
+                }
               }
             }
             soundEngine.playTap();
@@ -933,19 +1272,27 @@ export default function App() {
             broadcastExceptRef.current(msg, fromPeerId);
           }
           soundEngine.playLock();
-          setMatch((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  phase: 'PLAYING',
-                  battingSide: msg.firstBatterSide,
-                  toss: {
-                    ...prev.toss,
-                    firstBatterSide: msg.firstBatterSide,
-                  },
-                }
-              : prev
-          );
+          setMatch((prev) => {
+            if (!prev) return prev;
+            const assigned =
+              prev.teamMode === '2v2' && prev.teamPlayers
+                ? assign2v2InningsPlayers(prev.teamPlayers, msg.firstBatterSide)
+                : {};
+            return {
+              ...prev,
+              ...assigned,
+              phase: 'PLAYING',
+              battingSide: msg.firstBatterSide,
+              hostLocked: false,
+              guestLocked: false,
+              batForAITakeover: false,
+              bowlForAITakeover: false,
+              toss: {
+                ...prev.toss,
+                firstBatterSide: msg.firstBatterSide,
+              },
+            };
+          });
           break;
         }
 
@@ -1122,6 +1469,8 @@ export default function App() {
           guestPickRef.current = null;
           setLocalPick(null);
           setIncomingSoccerShot(null);
+          setPendingHandoverRequest(null);
+          setAskTurnPending(false);
           setActiveGame(msg.activeGame);
           if (msg.players) {
             roomRosterRef.current = msg.players;
@@ -1130,6 +1479,22 @@ export default function App() {
           if (msg.cricketTeamMode) {
             cricketTeamModeRef.current = msg.cricketTeamMode;
             setCricketTeamMode(msg.cricketTeamMode);
+          }
+          if (msg.soccerTeamMode) {
+            soccerTeamModeRef.current = msg.soccerTeamMode;
+            setSoccerTeamMode(msg.soccerTeamMode);
+          }
+          if (msg.dotsTeamMode) {
+            dotsTeamModeRef.current = msg.dotsTeamMode;
+            setDotsTeamMode(msg.dotsTeamMode);
+          }
+          if (msg.bricksTeamMode) {
+            bricksTeamModeRef.current = msg.bricksTeamMode;
+            setBricksTeamMode(msg.bricksTeamMode);
+          }
+          if (msg.ludoMode) {
+            ludoModeRef.current = msg.ludoMode;
+            setLudoMode(msg.ludoMode);
           }
           if (msg.cricketSlots) {
             cricketSlotsRef.current = msg.cricketSlots;
@@ -1142,16 +1507,25 @@ export default function App() {
           setLudoMatch(msg.ludoState ?? null);
           if (msg.ludoState) {
             lastLudoSoundSeqRef.current = msg.ludoState.lastEvent?.seq ?? 0;
+            setLudoMode(msg.ludoState.ludoMode);
             setLudoPlayerCount(msg.ludoState.playerCount);
             setLudoTokensPerPlayer(msg.ludoState.tokensPerPlayer);
           }
 
-          if (
-            !msg.bricksState ||
-            (localSide === 'host' ? !msg.bricksState.hostReady : !msg.bricksState.guestReady)
-          ) {
+          if (!msg.bricksState) {
             localBricksSecretRef.current = null;
             setLocalBricksSecret(null);
+          } else {
+            const myBricksSide = getLocalTeamSide(
+              msg.bricksState.teamMode,
+              msg.bricksState.teamPlayers,
+              myId,
+              localSide
+            );
+            if (myBricksSide === 'host' ? !msg.bricksState.hostReady : !msg.bricksState.guestReady) {
+              localBricksSecretRef.current = null;
+              setLocalBricksSecret(null);
+            }
           }
 
           if (msg.cricketState) {
@@ -1168,35 +1542,47 @@ export default function App() {
             }
           }
           if (msg.soccerState) {
+            setSoccerTeamMode(msg.soccerState.teamMode);
             setSoccerTargetGoals(msg.soccerState.targetGoals);
-            setOpponentName(
-              localSide === 'host'
-                ? msg.soccerState.guestName
-                : msg.soccerState.hostName
-            );
+            if (msg.soccerState.teamMode !== '2v2') {
+              setOpponentName(
+                localSide === 'host'
+                  ? msg.soccerState.guestName
+                  : msg.soccerState.hostName
+              );
+            }
           }
           if (msg.dotsState) {
+            setDotsTeamMode(msg.dotsState.teamMode);
             setDotsGridSize(msg.dotsState.gridSize);
-            setOpponentName(
-              localSide === 'host'
-                ? msg.dotsState.guestName
-                : msg.dotsState.hostName
-            );
+            if (msg.dotsState.teamMode !== '2v2') {
+              setOpponentName(
+                localSide === 'host'
+                  ? msg.dotsState.guestName
+                  : msg.dotsState.hostName
+              );
+            }
           }
           if (msg.bricksState) {
+            setBricksTeamMode(msg.bricksState.teamMode);
             setBricksWordLength(msg.bricksState.wordLength);
             setBricksWordRule(msg.bricksState.wordRule);
-            setOpponentName(
-              localSide === 'host'
-                ? msg.bricksState.guestName
-                : msg.bricksState.hostName
-            );
+            if (msg.bricksState.teamMode !== '2v2') {
+              setOpponentName(
+                localSide === 'host'
+                  ? msg.bricksState.guestName
+                  : msg.bricksState.hostName
+              );
+            }
           }
           break;
         }
 
         // Flick Soccer P2P Sync Handlers
         case 'SOCCER_SHOT': {
+          if (role === 'host') {
+            broadcastExceptRef.current(msg, fromPeerId);
+          }
           setSoccerMatch((prev) =>
             prev
               ? {
@@ -1217,7 +1603,14 @@ export default function App() {
         }
 
         case 'SOCCER_SNAPSHOT': {
+          if (role === 'host') {
+            broadcastExceptRef.current(msg, fromPeerId);
+          }
           setIncomingSoccerShot(null);
+          const currSoccer = soccerMatchRef.current;
+          const myEffSide = currSoccer
+            ? getLocalTeamSide(currSoccer.teamMode, currSoccer.teamPlayers, myId, localSide)
+            : localSide;
           setSoccerMatch((prev) =>
             prev
               ? {
@@ -1227,6 +1620,12 @@ export default function App() {
                   hostScore: msg.hostScore,
                   guestScore: msg.guestScore,
                   turnSide: msg.turnSide,
+                  turnSlotIndex: msg.turnSlotIndex ?? prev.turnSlotIndex,
+                  activeTurnPlayerId:
+                    msg.activeTurnPlayerId !== undefined
+                      ? msg.activeTurnPlayerId
+                      : prev.activeTurnPlayerId,
+                  aiTakeoverPlayerId: null,
                   phase: msg.phase,
                   shotCount: Math.max(prev.shotCount, msg.shotId),
                   lastGoalBy: msg.lastGoalBy,
@@ -1236,7 +1635,7 @@ export default function App() {
           );
           if (msg.winnerSide) {
             scheduleTimer(() => {
-              if (msg.winnerSide === localSide) {
+              if (msg.winnerSide === myEffSide) {
                 soundEngine.playVictory();
               } else {
                 soundEngine.playDefeat();
@@ -1247,14 +1646,31 @@ export default function App() {
         }
 
         case 'SOCCER_TURN_TIMEOUT': {
+          if (role === 'host') {
+            broadcastExceptRef.current(msg, fromPeerId);
+          }
           soundEngine.playTap();
           setSoccerMatch((prev) =>
-            prev ? { ...prev, turnSide: msg.nextTurnSide } : prev
+            prev
+              ? {
+                  ...prev,
+                  turnSide: msg.nextTurnSide,
+                  turnSlotIndex: msg.nextTurnSlotIndex ?? prev.turnSlotIndex,
+                  activeTurnPlayerId:
+                    msg.nextActiveTurnPlayerId !== undefined
+                      ? msg.nextActiveTurnPlayerId
+                      : prev.activeTurnPlayerId,
+                  aiTakeoverPlayerId: null,
+                }
+              : prev
           );
           break;
         }
 
         case 'SOCCER_KICKOFF_RESET': {
+          if (role === 'host') {
+            broadcastExceptRef.current(msg, fromPeerId);
+          }
           soundEngine.playWhistle();
           setSoccerMatch((prev) =>
             prev
@@ -1263,6 +1679,12 @@ export default function App() {
                   pucks: msg.pucks,
                   ball: msg.ball,
                   turnSide: msg.kickOffSide,
+                  turnSlotIndex: msg.turnSlotIndex ?? prev.turnSlotIndex,
+                  activeTurnPlayerId:
+                    msg.activeTurnPlayerId !== undefined
+                      ? msg.activeTurnPlayerId
+                      : prev.activeTurnPlayerId,
+                  aiTakeoverPlayerId: null,
                   phase: 'AIMING',
                   lastGoalBy: null,
                 }
@@ -1272,20 +1694,31 @@ export default function App() {
         }
 
         case 'SOCCER_REMATCH_READY': {
+          if (role === 'host') {
+            broadcastExceptRef.current(msg, fromPeerId);
+          }
           setSoccerMatch((prev) => {
             if (!prev) return prev;
+            const readySet = new Set(prev.rematchReadyIds ?? []);
+            const senderId = msg.playerId || (msg.side === 'host' ? 'host' : 'guest');
+            readySet.add(senderId);
+
             const updated: SoccerMatchState = {
               ...prev,
               hostRematchReady: msg.side === 'host' ? true : prev.hostRematchReady,
               guestRematchReady: msg.side === 'guest' ? true : prev.guestRematchReady,
+              rematchReadyIds: Array.from(readySet),
             };
-            if (
-              role === 'host' &&
-              updated.hostRematchReady &&
-              updated.guestRematchReady
-            ) {
+            const is2v2 = updated.teamMode === '2v2' && Boolean(updated.teamPlayers);
+            const allHumansReady = is2v2
+              ? updated.teamPlayers!.filter((p) => !p.isAI).every((p) => readySet.has(p.id))
+              : updated.hostRematchReady && updated.guestRematchReady;
+
+            if (role === 'host' && allHumansReady) {
               const reset = createInitialSoccerState({
                 mode: updated.mode,
+                teamMode: updated.teamMode,
+                teamSlots: cricketSlotsRef.current,
                 aiDifficulty: updated.aiDifficulty,
                 targetGoals: updated.targetGoals,
                 hostName: updated.hostName,
@@ -1313,10 +1746,16 @@ export default function App() {
 
         // Dots & Boxes P2P Sync Handlers
         case 'DOTS_MOVE': {
+          if (role === 'host') {
+            broadcastExceptRef.current(msg, fromPeerId);
+          }
           setDotsMatch((prev) => {
             if (!prev || prev.phase !== 'PLAYING') return prev;
             if (msg.moveNumber !== prev.totalMoves + 1) return prev;
-            const result = applyDotsMove(prev, msg.orientation, msg.index, msg.side);
+            const actorName = msg.playerId
+              ? prev.teamPlayers?.find((p) => p.id === msg.playerId)?.name
+              : undefined;
+            const result = applyDotsMove(prev, msg.orientation, msg.index, msg.side, actorName);
             if (!result) return prev;
 
             if (result.capturedCount > 0) {
@@ -1329,8 +1768,14 @@ export default function App() {
             }
 
             if (result.nextState.phase === 'MATCH_OVER') {
+              const myEffSide = getLocalTeamSide(
+                result.nextState.teamMode,
+                result.nextState.teamPlayers,
+                myId,
+                localSide
+              );
               scheduleTimer(() => {
-                if (result.nextState.winnerSide === localSide) {
+                if (result.nextState.winnerSide === myEffSide) {
                   soundEngine.playVictory();
                 } else if (result.nextState.winnerSide !== 'TIE') {
                   soundEngine.playDefeat();
@@ -1345,20 +1790,31 @@ export default function App() {
         }
 
         case 'DOTS_REMATCH_READY': {
+          if (role === 'host') {
+            broadcastExceptRef.current(msg, fromPeerId);
+          }
           setDotsMatch((prev) => {
             if (!prev) return prev;
+            const readySet = new Set(prev.rematchReadyIds ?? []);
+            const senderId = msg.playerId || (msg.side === 'host' ? 'host' : 'guest');
+            readySet.add(senderId);
+
             const updated: DotsMatchState = {
               ...prev,
               hostRematchReady: msg.side === 'host' ? true : prev.hostRematchReady,
               guestRematchReady: msg.side === 'guest' ? true : prev.guestRematchReady,
+              rematchReadyIds: Array.from(readySet),
             };
-            if (
-              role === 'host' &&
-              updated.hostRematchReady &&
-              updated.guestRematchReady
-            ) {
+            const is2v2 = updated.teamMode === '2v2' && Boolean(updated.teamPlayers);
+            const allHumansReady = is2v2
+              ? updated.teamPlayers!.filter((p) => !p.isAI).every((p) => readySet.has(p.id))
+              : updated.hostRematchReady && updated.guestRematchReady;
+
+            if (role === 'host' && allHumansReady) {
               const reset = createInitialDotsState({
                 mode: updated.mode,
+                teamMode: updated.teamMode,
+                teamSlots: cricketSlotsRef.current,
                 aiDifficulty: updated.aiDifficulty,
                 gridSize: updated.gridSize,
                 hostName: updated.hostName,
@@ -1384,6 +1840,9 @@ export default function App() {
 
         // Word Bricks P2P Sync Handlers
         case 'BRICKS_LOCKED': {
+          if (role === 'host') {
+            broadcastExceptRef.current(msg, fromPeerId);
+          }
           setBricksMatch((prev) => {
             if (!prev || prev.phase !== 'SETUP') return prev;
             const nextHostReady = msg.side === 'host' ? true : prev.hostReady;
@@ -1398,17 +1857,80 @@ export default function App() {
               ...prev,
               hostReady: nextHostReady,
               guestReady: nextGuestReady,
+              teamADefenderId:
+                msg.side === 'host' && msg.playerId ? msg.playerId : prev.teamADefenderId,
+              teamBDefenderId:
+                msg.side === 'guest' && msg.playerId ? msg.playerId : prev.teamBDefenderId,
               phase: bothReady ? 'PLAYING' : 'SETUP',
             };
           });
           break;
         }
 
+        case 'BRICKS_TEAM_SECRET_SYNC': {
+          const curr = bricksMatchRef.current;
+          if (role === 'host' && curr?.teamPlayers) {
+            const isHostOnTeam = curr.teamPlayers.some(
+              (p) => p.id === 'host' && p.team === msg.team && !p.isAI
+            );
+            if (isHostOnTeam) {
+              localBricksSecretRef.current = msg.secret;
+              setLocalBricksSecret(msg.secret);
+            }
+            curr.teamPlayers
+              .filter(
+                (p) =>
+                  p.team === msg.team &&
+                  !p.isAI &&
+                  p.id !== 'host' &&
+                  p.id !== fromPeerId
+              )
+              .forEach((partner) => {
+                sendMessageRef.current(msg, partner.id);
+              });
+          } else if (curr?.teamPlayers) {
+            const amIOnTeam = curr.teamPlayers.some(
+              (p) => p.id === myId && p.team === msg.team && !p.isAI
+            );
+            if (amIOnTeam) {
+              localBricksSecretRef.current = msg.secret;
+              setLocalBricksSecret(msg.secret);
+            }
+          }
+          break;
+        }
+
         case 'BRICKS_SMASH_REQUEST': {
           const curr = bricksMatchRef.current;
-          const secret = localBricksSecretRef.current;
-          if (!curr || curr.phase !== 'PLAYING' || !secret) break;
-          if (msg.attackerSide === localSide) break;
+          if (!curr || curr.phase !== 'PLAYING') break;
+
+          const defenderTeam: TeamId = msg.attackerSide === 'host' ? 'B' : 'A';
+          const myEffSide = getLocalTeamSide(curr.teamMode, curr.teamPlayers, myId, localSide);
+          const defenderSide: PlayerSide = defenderTeam === 'A' ? 'host' : 'guest';
+
+          let evalSecret: BricksSecretSetup | null = null;
+          if (myEffSide === defenderSide && localBricksSecretRef.current) {
+            evalSecret = localBricksSecretRef.current;
+          } else if (role === 'host') {
+            if (curr.teamMode === '2v2' && !hasHumanOnTeam(curr.teamPlayers, defenderTeam)) {
+              evalSecret =
+                defenderTeam === 'A' ? aiTeamASecretRef.current : aiTeamBSecretRef.current;
+            } else if (curr.teamMode === '2v2') {
+              const defenderPeerId =
+                defenderTeam === 'A' ? curr.teamADefenderId : curr.teamBDefenderId;
+              if (defenderPeerId && defenderPeerId !== 'host') {
+                sendMessageRef.current(msg, defenderPeerId);
+                break;
+              }
+            } else {
+              // 1v1 Host forwards if needed (though in 1v1 guest already receives direct send)
+              if (defenderSide === 'host' && localBricksSecretRef.current) {
+                evalSecret = localBricksSecretRef.current;
+              }
+            }
+          }
+
+          if (!evalSecret) break;
 
           const alreadyRevealedSlots =
             msg.attackerSide === 'host'
@@ -1416,21 +1938,26 @@ export default function App() {
               : curr.hostRevealedSlots;
 
           const evalRes = evaluateSmashAgainstSecret(
-            secret,
+            evalSecret,
             msg.brickIndex,
             alreadyRevealedSlots
           );
 
+          const attackerName = msg.attackerId
+            ? curr.teamPlayers?.find((p) => p.id === msg.attackerId)?.name
+            : undefined;
+
           const resultPayload = {
             type: 'BRICKS_SMASH_RESULT' as const,
             attackerSide: msg.attackerSide,
+            attackerName,
             brickIndex: msg.brickIndex,
             hit: evalRes.hit,
             letter: evalRes.letter,
             letterIndex: evalRes.letterIndex,
             isVictory: evalRes.isVictory,
-            defenderSecretWord: evalRes.isVictory ? secret.word : undefined,
-            defenderPlacements: evalRes.isVictory ? secret.placements : undefined,
+            defenderSecretWord: evalRes.isVictory ? evalSecret.word : undefined,
+            defenderPlacements: evalRes.isVictory ? evalSecret.placements : undefined,
             seq: msg.seq,
           };
 
@@ -1440,7 +1967,13 @@ export default function App() {
             soundEngine.playBrickSmash();
           }
           if (evalRes.isVictory) {
-            scheduleTimer(() => soundEngine.playDefeat(), 350);
+            scheduleTimer(() => {
+              if (msg.attackerSide === myEffSide) {
+                soundEngine.playVictory();
+              } else {
+                soundEngine.playDefeat();
+              }
+            }, 350);
           }
 
           setBricksMatch((prev) =>
@@ -1451,51 +1984,102 @@ export default function App() {
         }
 
         case 'BRICKS_SMASH_RESULT': {
-          if (msg.attackerSide !== localSide) break;
+          const curr = bricksMatchRef.current;
+          if (!curr || curr.phase !== 'PLAYING') break;
+          if (curr.lastAction?.seq === msg.seq) break;
+
+          if (role === 'host') {
+            broadcastExceptRef.current(msg, fromPeerId);
+          }
+
+          const myEffSide = getLocalTeamSide(curr.teamMode, curr.teamPlayers, myId, localSide);
           if (msg.hit) {
             soundEngine.playLetterFound();
           } else {
             soundEngine.playBrickSmash();
           }
           if (msg.isVictory) {
-            scheduleTimer(() => soundEngine.playVictory(), 350);
-            const mySecret = localBricksSecretRef.current;
-            if (mySecret) {
-              sendMessageRef.current({
-                type: 'BRICKS_REVEAL_WORD',
-                side: localSide,
-                word: mySecret.word,
-                placements: mySecret.placements,
-              });
+            scheduleTimer(() => {
+              if (msg.attackerSide === myEffSide) {
+                soundEngine.playVictory();
+              } else {
+                soundEngine.playDefeat();
+              }
+            }, 350);
+            if (msg.attackerSide === myEffSide) {
+              const mySecret = localBricksSecretRef.current;
+              if (mySecret) {
+                sendMessageRef.current({
+                  type: 'BRICKS_REVEAL_WORD',
+                  side: myEffSide,
+                  word: mySecret.word,
+                  placements: mySecret.placements,
+                });
+              }
             }
           }
           setBricksMatch((prev) =>
-            prev ? applyBricksSmashResult(prev, msg) : prev
+            prev && prev.lastAction?.seq !== msg.seq
+              ? applyBricksSmashResult(prev, msg)
+              : prev
           );
           break;
         }
 
         case 'BRICKS_GUESS_REQUEST': {
           const curr = bricksMatchRef.current;
-          const secret = localBricksSecretRef.current;
-          if (!curr || curr.phase !== 'PLAYING' || !secret) break;
-          if (msg.attackerSide === localSide) break;
+          if (!curr || curr.phase !== 'PLAYING') break;
+
+          const defenderTeam: TeamId = msg.attackerSide === 'host' ? 'B' : 'A';
+          const myEffSide = getLocalTeamSide(curr.teamMode, curr.teamPlayers, myId, localSide);
+          const defenderSide: PlayerSide = defenderTeam === 'A' ? 'host' : 'guest';
+
+          let evalSecret: BricksSecretSetup | null = null;
+          if (myEffSide === defenderSide && localBricksSecretRef.current) {
+            evalSecret = localBricksSecretRef.current;
+          } else if (role === 'host') {
+            if (curr.teamMode === '2v2' && !hasHumanOnTeam(curr.teamPlayers, defenderTeam)) {
+              evalSecret =
+                defenderTeam === 'A' ? aiTeamASecretRef.current : aiTeamBSecretRef.current;
+            } else if (curr.teamMode === '2v2') {
+              const defenderPeerId =
+                defenderTeam === 'A' ? curr.teamADefenderId : curr.teamBDefenderId;
+              if (defenderPeerId && defenderPeerId !== 'host') {
+                sendMessageRef.current(msg, defenderPeerId);
+                break;
+              }
+            } else if (defenderSide === 'host' && localBricksSecretRef.current) {
+              evalSecret = localBricksSecretRef.current;
+            }
+          }
+
+          if (!evalSecret) break;
 
           const correct =
-            msg.guess.trim().toUpperCase() === secret.word.trim().toUpperCase();
+            msg.guess.trim().toUpperCase() === evalSecret.word.trim().toUpperCase();
+          const attackerName = msg.attackerId
+            ? curr.teamPlayers?.find((p) => p.id === msg.attackerId)?.name
+            : undefined;
 
           const resultPayload = {
             type: 'BRICKS_GUESS_RESULT' as const,
             attackerSide: msg.attackerSide,
+            attackerName,
             guess: msg.guess.toUpperCase(),
             correct,
-            defenderSecretWord: correct ? secret.word : undefined,
-            defenderPlacements: correct ? secret.placements : undefined,
+            defenderSecretWord: correct ? evalSecret.word : undefined,
+            defenderPlacements: correct ? evalSecret.placements : undefined,
             seq: msg.seq,
           };
 
           if (correct) {
-            scheduleTimer(() => soundEngine.playDefeat(), 350);
+            scheduleTimer(() => {
+              if (msg.attackerSide === myEffSide) {
+                soundEngine.playVictory();
+              } else {
+                soundEngine.playDefeat();
+              }
+            }, 350);
           } else {
             soundEngine.playWrongGuess();
           }
@@ -1508,28 +2092,49 @@ export default function App() {
         }
 
         case 'BRICKS_GUESS_RESULT': {
-          if (msg.attackerSide !== localSide) break;
+          const curr = bricksMatchRef.current;
+          if (!curr || curr.phase !== 'PLAYING') break;
+          if (curr.lastAction?.seq === msg.seq) break;
+
+          if (role === 'host') {
+            broadcastExceptRef.current(msg, fromPeerId);
+          }
+
+          const myEffSide = getLocalTeamSide(curr.teamMode, curr.teamPlayers, myId, localSide);
           if (msg.correct) {
-            scheduleTimer(() => soundEngine.playVictory(), 350);
-            const mySecret = localBricksSecretRef.current;
-            if (mySecret) {
-              sendMessageRef.current({
-                type: 'BRICKS_REVEAL_WORD',
-                side: localSide,
-                word: mySecret.word,
-                placements: mySecret.placements,
-              });
+            scheduleTimer(() => {
+              if (msg.attackerSide === myEffSide) {
+                soundEngine.playVictory();
+              } else {
+                soundEngine.playDefeat();
+              }
+            }, 350);
+            if (msg.attackerSide === myEffSide) {
+              const mySecret = localBricksSecretRef.current;
+              if (mySecret) {
+                sendMessageRef.current({
+                  type: 'BRICKS_REVEAL_WORD',
+                  side: myEffSide,
+                  word: mySecret.word,
+                  placements: mySecret.placements,
+                });
+              }
             }
           } else {
             soundEngine.playWrongGuess();
           }
           setBricksMatch((prev) =>
-            prev ? applyBricksGuessResult(prev, msg) : prev
+            prev && prev.lastAction?.seq !== msg.seq
+              ? applyBricksGuessResult(prev, msg)
+              : prev
           );
           break;
         }
 
         case 'BRICKS_REVEAL_WORD': {
+          if (role === 'host') {
+            broadcastExceptRef.current(msg, fromPeerId);
+          }
           setBricksMatch((prev) => {
             if (!prev) return prev;
             const nextHits = (
@@ -1566,22 +2171,33 @@ export default function App() {
         }
 
         case 'BRICKS_REMATCH_READY': {
+          if (role === 'host') {
+            broadcastExceptRef.current(msg, fromPeerId);
+          }
           setBricksMatch((prev) => {
             if (!prev) return prev;
+            const readySet = new Set(prev.rematchReadyIds ?? []);
+            const senderId = msg.playerId || (msg.side === 'host' ? 'host' : 'guest');
+            readySet.add(senderId);
+
             const updated: BricksMatchState = {
               ...prev,
               hostRematchReady:
                 msg.side === 'host' ? true : prev.hostRematchReady,
               guestRematchReady:
                 msg.side === 'guest' ? true : prev.guestRematchReady,
+              rematchReadyIds: Array.from(readySet),
             };
-            if (
-              role === 'host' &&
-              updated.hostRematchReady &&
-              updated.guestRematchReady
-            ) {
+            const is2v2 = updated.teamMode === '2v2' && Boolean(updated.teamPlayers);
+            const allHumansReady = is2v2
+              ? updated.teamPlayers!.filter((p) => !p.isAI).every((p) => readySet.has(p.id))
+              : updated.hostRematchReady && updated.guestRematchReady;
+
+            if (role === 'host' && allHumansReady) {
               const reset = createInitialBricksState({
                 mode: updated.mode,
+                teamMode: updated.teamMode,
+                teamSlots: cricketSlotsRef.current,
                 aiDifficulty: updated.aiDifficulty,
                 wordLength: updated.wordLength,
                 wordRule: updated.wordRule,
@@ -1589,6 +2205,14 @@ export default function App() {
                 guestName: updated.guestName,
                 firstTurnSide: 'host',
               });
+              aiTeamASecretRef.current =
+                reset.teamMode === '2v2' && !hasHumanOnTeam(reset.teamPlayers, 'A')
+                  ? createAISecretSetup(reset.wordLength)
+                  : null;
+              aiTeamBSecretRef.current =
+                reset.teamMode === '2v2' && !hasHumanOnTeam(reset.teamPlayers, 'B')
+                  ? createAISecretSetup(reset.wordLength)
+                  : null;
               scheduleTimer(() => {
                 localBricksSecretRef.current = null;
                 setLocalBricksSecret(null);
@@ -1619,7 +2243,12 @@ export default function App() {
           const curr = ludoMatchRef.current;
           if (!curr || curr.phase !== 'PLAYING' || curr.turnStep !== 'ROLL') break;
           const activeSeat = curr.seats[curr.currentTurnIndex];
-          if (!activeSeat || activeSeat.isAI || activeSeat.playerId !== msg.playerId) {
+          const canAct =
+            activeSeat &&
+            (activeSeat.isAI
+              ? curr.aiTakeoverPlayerId === msg.playerId
+              : (curr.activeTurnOverridePlayerId ?? activeSeat.playerId) === msg.playerId);
+          if (!canAct) {
             break;
           }
           const dice = Math.floor(Math.random() * 6) + 1;
@@ -1636,7 +2265,12 @@ export default function App() {
           const curr = ludoMatchRef.current;
           if (!curr || curr.phase !== 'PLAYING' || curr.turnStep !== 'MOVE') break;
           const activeSeat = curr.seats[curr.currentTurnIndex];
-          if (!activeSeat || activeSeat.isAI || activeSeat.playerId !== msg.playerId) {
+          const canAct =
+            activeSeat &&
+            (activeSeat.isAI
+              ? curr.aiTakeoverPlayerId === msg.playerId
+              : (curr.activeTurnOverridePlayerId ?? activeSeat.playerId) === msg.playerId);
+          if (!canAct) {
             break;
           }
           const next = applyLudoTokenMove(curr, msg.tokenIndex);
@@ -1676,6 +2310,8 @@ export default function App() {
             }));
             const reset = createInitialLudoState({
               mode: curr.mode,
+              ludoMode: curr.ludoMode,
+              teamSlots: cricketSlotsRef.current,
               aiDifficulty: curr.aiDifficulty,
               playerCount: curr.playerCount,
               tokensPerPlayer: curr.tokensPerPlayer,
@@ -1748,6 +2384,51 @@ export default function App() {
                 }
               : prev
           );
+        }
+      }
+
+      const currSoccer = soccerMatchRef.current;
+      if (currSoccer && currSoccer.teamMode === '2v2' && currSoccer.teamPlayers) {
+        if (currSoccer.teamPlayers.some((p) => !p.isAI && p.id === peerId)) {
+          const updated: SoccerMatchState = {
+            ...currSoccer,
+            teamPlayers: currSoccer.teamPlayers.map((p) =>
+              !p.isAI && p.id === peerId ? { ...p, isAI: true, name: `${p.name} (AI)` } : p
+            ),
+          };
+          soccerMatchRef.current = updated;
+          setSoccerMatch(updated);
+          sendMessageRef.current({ type: 'SOCCER_STATE_SYNC', state: updated });
+        }
+      }
+
+      const currDots = dotsMatchRef.current;
+      if (currDots && currDots.teamMode === '2v2' && currDots.teamPlayers) {
+        if (currDots.teamPlayers.some((p) => !p.isAI && p.id === peerId)) {
+          const updated: DotsMatchState = {
+            ...currDots,
+            teamPlayers: currDots.teamPlayers.map((p) =>
+              !p.isAI && p.id === peerId ? { ...p, isAI: true, name: `${p.name} (AI)` } : p
+            ),
+          };
+          dotsMatchRef.current = updated;
+          setDotsMatch(updated);
+          sendMessageRef.current({ type: 'DOTS_STATE_SYNC', state: updated });
+        }
+      }
+
+      const currBricks = bricksMatchRef.current;
+      if (currBricks && currBricks.teamMode === '2v2' && currBricks.teamPlayers) {
+        if (currBricks.teamPlayers.some((p) => !p.isAI && p.id === peerId)) {
+          const updated: BricksMatchState = {
+            ...currBricks,
+            teamPlayers: currBricks.teamPlayers.map((p) =>
+              !p.isAI && p.id === peerId ? { ...p, isAI: true, name: `${p.name} (AI)` } : p
+            ),
+          };
+          bricksMatchRef.current = updated;
+          setBricksMatch(updated);
+          sendMessageRef.current({ type: 'BRICKS_STATE_SYNC', state: updated });
         }
       }
 
@@ -1845,8 +2526,11 @@ export default function App() {
     soundEngine.playTap();
     humanGuestsRef.current = [];
     pendingHostSwapsRef.current.clear();
+    pendingHostHandoversRef.current.clear();
     setPendingSwapRequest(null);
     setSwapStatusBanner(null);
+    setPendingHandoverRequest(null);
+    setAskTurnPending(false);
     const freshSlots = createDefaultCricketSlots(playerNameRef.current || 'Host');
     cricketSlotsRef.current = freshSlots;
     setCricketSlots(freshSlots);
@@ -1860,8 +2544,11 @@ export default function App() {
     soundEngine.playTap();
     humanGuestsRef.current = [];
     pendingHostSwapsRef.current.clear();
+    pendingHostHandoversRef.current.clear();
     setPendingSwapRequest(null);
     setSwapStatusBanner(null);
+    setPendingHandoverRequest(null);
+    setAskTurnPending(false);
     setRoomRoster([]);
     setOpponentName(null);
     peer.joinRoom(joinCodeInput);
@@ -1873,8 +2560,11 @@ export default function App() {
     peer.cleanupPeer();
     humanGuestsRef.current = [];
     pendingHostSwapsRef.current.clear();
+    pendingHostHandoversRef.current.clear();
     setPendingSwapRequest(null);
     setSwapStatusBanner(null);
+    setPendingHandoverRequest(null);
+    setAskTurnPending(false);
     const freshSlots = createDefaultCricketSlots(playerNameRef.current || 'Host');
     cricketSlotsRef.current = freshSlots;
     setCricketSlots(freshSlots);
@@ -1891,7 +2581,8 @@ export default function App() {
     lastLudoSoundSeqRef.current = 0;
     localBricksSecretRef.current = null;
     setLocalBricksSecret(null);
-    aiBricksSecretRef.current = null;
+    aiTeamASecretRef.current = null;
+    aiTeamBSecretRef.current = null;
     setMessages([]);
     setUnreadCount(0);
     setLocalPick(null);
@@ -1899,34 +2590,42 @@ export default function App() {
     guestPickRef.current = null;
   };
 
-  const syncLobbySettings = (
-    nextGame: ActiveGame,
-    nextTeamMode: CricketTeamMode,
-    nextFormat: MatchFormat,
-    nextWickets: WicketOption,
-    nextOvers: OversOption,
-    nextSoccerGoals: SoccerTargetGoals,
-    nextDotsGrid: DotsGridSize,
-    nextBricksLength: WordLength,
-    nextBricksRule: WordRuleMode,
-    nextLudoCount: LudoPlayerCount,
-    nextLudoTokens: LudoTokensPerPlayer
-  ) => {
+  const syncLobbySettings = (overrides?: Partial<{
+    activeGame: ActiveGame;
+    cricketTeamMode: CricketTeamMode;
+    soccerTeamMode: GameTeamMode;
+    dotsTeamMode: GameTeamMode;
+    bricksTeamMode: GameTeamMode;
+    ludoMode: LudoMode;
+    format: MatchFormat;
+    maxWickets: WicketOption;
+    maxOvers: OversOption;
+    soccerTargetGoals: SoccerTargetGoals;
+    dotsGridSize: DotsGridSize;
+    bricksWordLength: WordLength;
+    bricksWordRule: WordRuleMode;
+    ludoPlayerCount: LudoPlayerCount;
+    ludoTokensPerPlayer: LudoTokensPerPlayer;
+  }>) => {
     if (onlineMode === 'create' && peer.status === 'connected') {
       peer.sendMessage({
         type: 'SETTINGS_UPDATE',
-        activeGame: nextGame,
-        cricketTeamMode: nextTeamMode,
+        activeGame: overrides?.activeGame ?? activeGame,
+        cricketTeamMode: overrides?.cricketTeamMode ?? cricketTeamMode,
+        soccerTeamMode: overrides?.soccerTeamMode ?? soccerTeamMode,
+        dotsTeamMode: overrides?.dotsTeamMode ?? dotsTeamMode,
+        bricksTeamMode: overrides?.bricksTeamMode ?? bricksTeamMode,
+        ludoMode: overrides?.ludoMode ?? ludoMode,
         cricketSlots: cricketSlotsRef.current,
-        format: nextFormat,
-        maxWickets: nextWickets,
-        maxOvers: nextOvers,
-        soccerTargetGoals: nextSoccerGoals,
-        dotsGridSize: nextDotsGrid,
-        bricksWordLength: nextBricksLength,
-        bricksWordRule: nextBricksRule,
-        ludoPlayerCount: nextLudoCount,
-        ludoTokensPerPlayer: nextLudoTokens,
+        format: overrides?.format ?? matchFormat,
+        maxWickets: overrides?.maxWickets ?? maxWickets,
+        maxOvers: overrides?.maxOvers ?? maxOvers,
+        soccerTargetGoals: overrides?.soccerTargetGoals ?? soccerTargetGoals,
+        dotsGridSize: overrides?.dotsGridSize ?? dotsGridSize,
+        bricksWordLength: overrides?.bricksWordLength ?? bricksWordLength,
+        bricksWordRule: overrides?.bricksWordRule ?? bricksWordRule,
+        ludoPlayerCount: overrides?.ludoPlayerCount ?? ludoPlayerCount,
+        ludoTokensPerPlayer: overrides?.ludoTokensPerPlayer ?? ludoTokensPerPlayer,
       });
     }
   };
@@ -1935,19 +2634,35 @@ export default function App() {
     soundEngine.playTap();
     setCricketTeamMode(mode);
     cricketTeamModeRef.current = mode;
-    syncLobbySettings(
-      activeGame,
-      mode,
-      matchFormat,
-      maxWickets,
-      maxOvers,
-      soccerTargetGoals,
-      dotsGridSize,
-      bricksWordLength,
-      bricksWordRule,
-      ludoPlayerCount,
-      ludoTokensPerPlayer
-    );
+    syncLobbySettings({ cricketTeamMode: mode });
+  };
+
+  const handleChangeSoccerTeamMode = (mode: GameTeamMode) => {
+    soundEngine.playTap();
+    setSoccerTeamMode(mode);
+    soccerTeamModeRef.current = mode;
+    syncLobbySettings({ soccerTeamMode: mode });
+  };
+
+  const handleChangeDotsTeamMode = (mode: GameTeamMode) => {
+    soundEngine.playTap();
+    setDotsTeamMode(mode);
+    dotsTeamModeRef.current = mode;
+    syncLobbySettings({ dotsTeamMode: mode });
+  };
+
+  const handleChangeBricksTeamMode = (mode: GameTeamMode) => {
+    soundEngine.playTap();
+    setBricksTeamMode(mode);
+    bricksTeamModeRef.current = mode;
+    syncLobbySettings({ bricksTeamMode: mode });
+  };
+
+  const handleChangeLudoMode = (mode: LudoMode) => {
+    soundEngine.playTap();
+    setLudoMode(mode);
+    ludoModeRef.current = mode;
+    syncLobbySettings({ ludoMode: mode });
   };
 
   const handleTapCricketSlot = (team: CricketTeamId, slotIndex: 0 | 1) => {
@@ -2072,127 +2787,43 @@ export default function App() {
     if (clampedWickets !== maxWickets) {
       setMaxWickets(clampedWickets);
     }
-    syncLobbySettings(
-      activeGame,
-      cricketTeamMode,
-      f,
-      clampedWickets,
-      maxOvers,
-      soccerTargetGoals,
-      dotsGridSize,
-      bricksWordLength,
-      bricksWordRule,
-      ludoPlayerCount,
-      ludoTokensPerPlayer
-    );
+    syncLobbySettings({ format: f, maxWickets: clampedWickets });
   };
 
   const handleChangeWickets = (w: WicketOption) => {
     soundEngine.playTap();
     setMaxWickets(w);
-    syncLobbySettings(
-      activeGame,
-      cricketTeamMode,
-      matchFormat,
-      w,
-      maxOvers,
-      soccerTargetGoals,
-      dotsGridSize,
-      bricksWordLength,
-      bricksWordRule,
-      ludoPlayerCount,
-      ludoTokensPerPlayer
-    );
+    syncLobbySettings({ maxWickets: w });
   };
 
   const handleChangeOvers = (o: OversOption) => {
     soundEngine.playTap();
     setMaxOvers(o);
-    syncLobbySettings(
-      activeGame,
-      cricketTeamMode,
-      matchFormat,
-      maxWickets,
-      o,
-      soccerTargetGoals,
-      dotsGridSize,
-      bricksWordLength,
-      bricksWordRule,
-      ludoPlayerCount,
-      ludoTokensPerPlayer
-    );
+    syncLobbySettings({ maxOvers: o });
   };
 
   const handleChangeSoccerGoals = (g: SoccerTargetGoals) => {
     soundEngine.playTap();
     setSoccerTargetGoals(g);
-    syncLobbySettings(
-      activeGame,
-      cricketTeamMode,
-      matchFormat,
-      maxWickets,
-      maxOvers,
-      g,
-      dotsGridSize,
-      bricksWordLength,
-      bricksWordRule,
-      ludoPlayerCount,
-      ludoTokensPerPlayer
-    );
+    syncLobbySettings({ soccerTargetGoals: g });
   };
 
   const handleChangeDotsGridSize = (g: DotsGridSize) => {
     soundEngine.playTap();
     setDotsGridSize(g);
-    syncLobbySettings(
-      activeGame,
-      cricketTeamMode,
-      matchFormat,
-      maxWickets,
-      maxOvers,
-      soccerTargetGoals,
-      g,
-      bricksWordLength,
-      bricksWordRule,
-      ludoPlayerCount,
-      ludoTokensPerPlayer
-    );
+    syncLobbySettings({ dotsGridSize: g });
   };
 
   const handleChangeBricksWordLength = (len: WordLength) => {
     soundEngine.playTap();
     setBricksWordLength(len);
-    syncLobbySettings(
-      activeGame,
-      cricketTeamMode,
-      matchFormat,
-      maxWickets,
-      maxOvers,
-      soccerTargetGoals,
-      dotsGridSize,
-      len,
-      bricksWordRule,
-      ludoPlayerCount,
-      ludoTokensPerPlayer
-    );
+    syncLobbySettings({ bricksWordLength: len });
   };
 
   const handleChangeBricksWordRule = (rule: WordRuleMode) => {
     soundEngine.playTap();
     setBricksWordRule(rule);
-    syncLobbySettings(
-      activeGame,
-      cricketTeamMode,
-      matchFormat,
-      maxWickets,
-      maxOvers,
-      soccerTargetGoals,
-      dotsGridSize,
-      bricksWordLength,
-      rule,
-      ludoPlayerCount,
-      ludoTokensPerPlayer
-    );
+    syncLobbySettings({ bricksWordRule: rule });
   };
 
   const handleChangeLudoPlayerCount = (count: LudoPlayerCount) => {
@@ -2205,37 +2836,13 @@ export default function App() {
         peer.sendMessage({ type: 'ROSTER_UPDATE', players: roster });
       }
     }
-    syncLobbySettings(
-      activeGame,
-      cricketTeamMode,
-      matchFormat,
-      maxWickets,
-      maxOvers,
-      soccerTargetGoals,
-      dotsGridSize,
-      bricksWordLength,
-      bricksWordRule,
-      count,
-      ludoTokensPerPlayer
-    );
+    syncLobbySettings({ ludoPlayerCount: count });
   };
 
   const handleChangeLudoTokensPerPlayer = (count: LudoTokensPerPlayer) => {
     soundEngine.playTap();
     setLudoTokensPerPlayer(count);
-    syncLobbySettings(
-      activeGame,
-      cricketTeamMode,
-      matchFormat,
-      maxWickets,
-      maxOvers,
-      soccerTargetGoals,
-      dotsGridSize,
-      bricksWordLength,
-      bricksWordRule,
-      ludoPlayerCount,
-      count
-    );
+    syncLobbySettings({ ludoTokensPerPlayer: count });
   };
 
   // Seamless 5-in-1 Switcher (Lobby + Active Online/Solo Room without clearing chat)
@@ -2263,6 +2870,10 @@ export default function App() {
             type: 'SETTINGS_UPDATE',
             activeGame: targetGame,
             cricketTeamMode: cricketTeamModeRef.current,
+            soccerTeamMode: soccerTeamModeRef.current,
+            dotsTeamMode: dotsTeamModeRef.current,
+            bricksTeamMode: bricksTeamModeRef.current,
+            ludoMode: ludoModeRef.current,
             cricketSlots: cricketSlotsRef.current,
             format: matchFormatRef.current,
             maxWickets: maxWicketsRef.current,
@@ -2281,6 +2892,8 @@ export default function App() {
       // Inside an active Online/Solo room: switch seamlessly & preserve live chat
       clearTimers();
       setIncomingSoccerShot(null);
+      setPendingHandoverRequest(null);
+      setAskTurnPending(false);
 
       const roomMode =
         currentCricket?.mode ??
@@ -2297,20 +2910,12 @@ export default function App() {
         currentLudo?.aiDifficulty ??
         aiDifficultyRef.current;
       const roomHostName =
-        currentCricket?.hostName ??
-        currentSoccer?.hostName ??
-        currentDots?.hostName ??
-        currentBricks?.hostName ??
         (roomMode === 'solo'
           ? playerNameRef.current || 'You'
           : peerRoleRef.current === 'guest'
             ? opponentNameRef.current || 'Host'
             : playerNameRef.current || 'Host');
       const roomGuestName =
-        currentCricket?.guestName ??
-        currentSoccer?.guestName ??
-        currentDots?.guestName ??
-        currentBricks?.guestName ??
         (roomMode === 'solo'
           ? roomAi === 'pro'
             ? 'Pro AI'
@@ -2324,11 +2929,24 @@ export default function App() {
         if (currentSoccer) {
           if (currentSoccer.phase === 'GOAL_CELEBRATION') {
             const { pucks, ball } = createKickoffFormation();
+            const kickOffSide: PlayerSide =
+              currentSoccer.lastGoalBy === 'host' ? 'guest' : 'host';
+            const kickSlot =
+              currentSoccer.teamMode === '2v2'
+                ? advanceTurnSlotToSide(currentSoccer.turnSlotIndex, kickOffSide)
+                : currentSoccer.turnSlotIndex;
+            const kickActor =
+              currentSoccer.teamMode === '2v2'
+                ? getPlayerAtTurnSlot(currentSoccer.teamPlayers, kickSlot)
+                : undefined;
             nextSoccer = {
               ...currentSoccer,
               pucks,
               ball,
-              turnSide: currentSoccer.lastGoalBy === 'host' ? 'guest' : 'host',
+              turnSide: kickOffSide,
+              turnSlotIndex: kickSlot,
+              activeTurnPlayerId: kickActor?.id,
+              aiTakeoverPlayerId: null,
               phase: 'AIMING',
               lastGoalBy: null,
             };
@@ -2340,6 +2958,8 @@ export default function App() {
         } else {
           nextSoccer = createInitialSoccerState({
             mode: roomMode,
+            teamMode: soccerTeamModeRef.current,
+            teamSlots: cricketSlotsRef.current,
             aiDifficulty: roomAi,
             targetGoals: soccerTargetGoalsRef.current,
             hostName: roomHostName,
@@ -2364,6 +2984,8 @@ export default function App() {
           currentDots ??
           createInitialDotsState({
             mode: roomMode,
+            teamMode: dotsTeamModeRef.current,
+            teamSlots: cricketSlotsRef.current,
             aiDifficulty: roomAi,
             gridSize: dotsGridSizeRef.current,
             hostName: roomHostName,
@@ -2387,6 +3009,8 @@ export default function App() {
         if (!nextBricks) {
           nextBricks = createInitialBricksState({
             mode: roomMode,
+            teamMode: bricksTeamModeRef.current,
+            teamSlots: cricketSlotsRef.current,
             aiDifficulty: roomAi,
             wordLength: bricksWordLengthRef.current,
             wordRule: bricksWordRuleRef.current,
@@ -2397,9 +3021,17 @@ export default function App() {
           localBricksSecretRef.current = null;
           setLocalBricksSecret(null);
           if (roomMode === 'solo') {
-            aiBricksSecretRef.current = createAISecretSetup(
+            aiTeamASecretRef.current = null;
+            aiTeamBSecretRef.current = createAISecretSetup(
               bricksWordLengthRef.current
             );
+          } else if (nextBricks.teamMode === '2v2') {
+            aiTeamASecretRef.current = !hasHumanOnTeam(nextBricks.teamPlayers, 'A')
+              ? createAISecretSetup(bricksWordLengthRef.current)
+              : null;
+            aiTeamBSecretRef.current = !hasHumanOnTeam(nextBricks.teamPlayers, 'B')
+              ? createAISecretSetup(bricksWordLengthRef.current)
+              : null;
           }
         }
 
@@ -2437,6 +3069,8 @@ export default function App() {
             lastLudoSoundSeqRef.current = 0;
             nextLudo = createInitialLudoState({
               mode: roomMode,
+              ludoMode: ludoModeRef.current,
+              teamSlots: cricketSlotsRef.current,
               aiDifficulty: roomAi,
               playerCount: ludoPlayerCountRef.current,
               tokensPerPlayer: ludoTokensPerPlayerRef.current,
@@ -2496,9 +3130,12 @@ export default function App() {
     hostPickRef.current = null;
     guestPickRef.current = null;
     setIncomingSoccerShot(null);
+    setPendingHandoverRequest(null);
+    setAskTurnPending(false);
     localBricksSecretRef.current = null;
     setLocalBricksSecret(null);
-    aiBricksSecretRef.current = null;
+    aiTeamASecretRef.current = null;
+    aiTeamBSecretRef.current = null;
 
     if (activeGame === 'ludo') {
       soundEngine.playDiceRattle();
@@ -2506,6 +3143,8 @@ export default function App() {
       lastLudoSoundSeqRef.current = 0;
       const initialLudo = createInitialLudoState({
         mode: 'online',
+        ludoMode,
+        teamSlots: cricketSlotsRef.current,
         aiDifficulty,
         playerCount: ludoPlayerCount,
         tokensPerPlayer: ludoTokensPerPlayer,
@@ -2520,6 +3159,8 @@ export default function App() {
         type: 'FULL_STATE_SYNC',
         activeGame: 'ludo',
         players: roster,
+        ludoMode,
+        cricketSlots: cricketSlotsRef.current,
         cricketState: null,
         soccerState: null,
         dotsState: null,
@@ -2533,6 +3174,8 @@ export default function App() {
       soundEngine.playWhistle();
       const initialSoccer = createInitialSoccerState({
         mode: 'online',
+        teamMode: soccerTeamMode,
+        teamSlots: cricketSlotsRef.current,
         aiDifficulty: 'pro',
         targetGoals: soccerTargetGoals,
         hostName: playerName || 'Host',
@@ -2547,6 +3190,8 @@ export default function App() {
       peer.sendMessage({
         type: 'FULL_STATE_SYNC',
         activeGame: 'soccer',
+        soccerTeamMode,
+        cricketSlots: cricketSlotsRef.current,
         cricketState: null,
         soccerState: initialSoccer,
         dotsState: null,
@@ -2560,6 +3205,8 @@ export default function App() {
       soundEngine.playTap();
       const initialDots = createInitialDotsState({
         mode: 'online',
+        teamMode: dotsTeamMode,
+        teamSlots: cricketSlotsRef.current,
         aiDifficulty: 'pro',
         gridSize: dotsGridSize,
         hostName: playerName || 'Host',
@@ -2574,6 +3221,8 @@ export default function App() {
       peer.sendMessage({
         type: 'FULL_STATE_SYNC',
         activeGame: 'dots',
+        dotsTeamMode,
+        cricketSlots: cricketSlotsRef.current,
         cricketState: null,
         soccerState: null,
         dotsState: initialDots,
@@ -2587,6 +3236,8 @@ export default function App() {
       soundEngine.playTap();
       const initialBricks = createInitialBricksState({
         mode: 'online',
+        teamMode: bricksTeamMode,
+        teamSlots: cricketSlotsRef.current,
         aiDifficulty: 'pro',
         wordLength: bricksWordLength,
         wordRule: bricksWordRule,
@@ -2594,6 +3245,14 @@ export default function App() {
         guestName: opponentName || 'Guest',
         firstTurnSide: 'host',
       });
+      if (initialBricks.teamMode === '2v2') {
+        aiTeamASecretRef.current = !hasHumanOnTeam(initialBricks.teamPlayers, 'A')
+          ? createAISecretSetup(bricksWordLength)
+          : null;
+        aiTeamBSecretRef.current = !hasHumanOnTeam(initialBricks.teamPlayers, 'B')
+          ? createAISecretSetup(bricksWordLength)
+          : null;
+      }
       setMatch(null);
       setSoccerMatch(null);
       setDotsMatch(null);
@@ -2602,6 +3261,8 @@ export default function App() {
       peer.sendMessage({
         type: 'FULL_STATE_SYNC',
         activeGame: 'bricks',
+        bricksTeamMode,
+        cricketSlots: cricketSlotsRef.current,
         cricketState: null,
         soccerState: null,
         dotsState: null,
@@ -2648,8 +3309,12 @@ export default function App() {
     setUnreadCount(0);
     setLocalPick(null);
     setIncomingSoccerShot(null);
+    setPendingHandoverRequest(null);
+    setAskTurnPending(false);
     localBricksSecretRef.current = null;
     setLocalBricksSecret(null);
+    aiTeamASecretRef.current = null;
+    aiTeamBSecretRef.current = null;
 
     if (activeGame === 'ludo') {
       soundEngine.playDiceRattle();
@@ -2660,6 +3325,7 @@ export default function App() {
       lastLudoSoundSeqRef.current = 0;
       const initialLudo = createInitialLudoState({
         mode: 'solo',
+        ludoMode,
         aiDifficulty,
         playerCount: ludoPlayerCount,
         tokensPerPlayer: ludoTokensPerPlayer,
@@ -2677,6 +3343,7 @@ export default function App() {
       soundEngine.playWhistle();
       const initialSoccer = createInitialSoccerState({
         mode: 'solo',
+        teamMode: soccerTeamMode,
         aiDifficulty,
         targetGoals: soccerTargetGoals,
         hostName: playerName || 'You',
@@ -2695,6 +3362,7 @@ export default function App() {
       soundEngine.playTap();
       const initialDots = createInitialDotsState({
         mode: 'solo',
+        teamMode: dotsTeamMode,
         aiDifficulty,
         gridSize: dotsGridSize,
         hostName: playerName || 'You',
@@ -2711,9 +3379,10 @@ export default function App() {
 
     if (activeGame === 'bricks') {
       soundEngine.playTap();
-      aiBricksSecretRef.current = createAISecretSetup(bricksWordLength);
+      aiTeamBSecretRef.current = createAISecretSetup(bricksWordLength);
       const initialBricks = createInitialBricksState({
         mode: 'solo',
+        teamMode: bricksTeamMode,
         aiDifficulty,
         wordLength: bricksWordLength,
         wordRule: bricksWordRule,
@@ -2845,19 +3514,27 @@ export default function App() {
         scheduleTimer(() => {
           const aiBatter = chooseAITossDecision(match.aiDifficulty);
           soundEngine.playLock();
-          setMatch((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  phase: 'PLAYING',
-                  battingSide: aiBatter,
-                  toss: {
-                    ...prev.toss,
-                    firstBatterSide: aiBatter,
-                  },
-                }
-              : prev
-          );
+          setMatch((prev) => {
+            if (!prev) return prev;
+            const assigned =
+              prev.teamMode === '2v2' && prev.teamPlayers
+                ? assign2v2InningsPlayers(prev.teamPlayers, aiBatter)
+                : {};
+            return {
+              ...prev,
+              ...assigned,
+              phase: 'PLAYING',
+              battingSide: aiBatter,
+              hostLocked: false,
+              guestLocked: false,
+              batForAITakeover: false,
+              bowlForAITakeover: false,
+              toss: {
+                ...prev.toss,
+                firstBatterSide: aiBatter,
+              },
+            };
+          });
           if (match.mode === 'online') {
             peer.sendMessage({ type: 'TOSS_DECISION', firstBatterSide: aiBatter });
           }
@@ -2869,16 +3546,24 @@ export default function App() {
   const handleTossWinnerChoose = (firstBatterSide: PlayerSide) => {
     if (!match) return;
     soundEngine.playLock();
-    setMatch((prev) =>
-      prev
-        ? {
-            ...prev,
-            phase: 'PLAYING',
-            battingSide: firstBatterSide,
-            toss: { ...prev.toss, firstBatterSide },
-          }
-        : prev
-    );
+    setMatch((prev) => {
+      if (!prev) return prev;
+      const assigned =
+        prev.teamMode === '2v2' && prev.teamPlayers
+          ? assign2v2InningsPlayers(prev.teamPlayers, firstBatterSide)
+          : {};
+      return {
+        ...prev,
+        ...assigned,
+        phase: 'PLAYING',
+        battingSide: firstBatterSide,
+        hostLocked: false,
+        guestLocked: false,
+        batForAITakeover: false,
+        bowlForAITakeover: false,
+        toss: { ...prev.toss, firstBatterSide },
+      };
+    });
     if (match.mode === 'online') {
       peer.sendMessage({
         type: 'TOSS_DECISION',
@@ -2955,7 +3640,10 @@ export default function App() {
   const matchHostLockedForAI = match?.hostLocked ?? false;
   const matchGuestLockedForAI = match?.guestLocked ?? false;
   const matchRevealStageForAI = match?.reveal?.stage;
+  const matchBatTakeoverForAI = match?.batForAITakeover ?? false;
   const matchBowlTakeoverForAI = match?.bowlForAITakeover ?? false;
+  const matchStrikerIdForAI = match?.strikerId;
+  const matchBowlerIdForAI = match?.activeBowlerId;
 
   useEffect(() => {
     const curr = matchRef.current;
@@ -2977,14 +3665,20 @@ export default function App() {
 
     const timeouts: number[] = [];
 
-    if (striker?.isAI && !batLocked) {
+    if (striker?.isAI && !batLocked && !curr.batForAITakeover) {
+      const batTeam = striker.team;
+      const hasHumanPartner = curr.teamPlayers.some(
+        (p) => p.team === batTeam && !p.isAI
+      );
+      const delayMs = hasHumanPartner ? 2000 : 550;
       const id = window.setTimeout(() => {
         const latest = matchRef.current;
         if (
           !latest ||
           latest.phase !== 'PLAYING' ||
           latest.reveal?.stage === 'SHAKING' ||
-          latest.ballLog.length + 1 !== ballNumber
+          latest.ballLog.length + 1 !== ballNumber ||
+          latest.batForAITakeover
         ) {
           return;
         }
@@ -3000,7 +3694,7 @@ export default function App() {
           wicketsLeft: effWickets - latest.wickets,
         });
         commitCricketAuthorityPick(ballNumber, batSide, aiPick);
-      }, 550);
+      }, delayMs);
       timeouts.push(id);
     }
 
@@ -3047,10 +3741,43 @@ export default function App() {
     matchHostLockedForAI,
     matchGuestLockedForAI,
     matchRevealStageForAI,
+    matchBatTakeoverForAI,
     matchBowlTakeoverForAI,
+    matchStrikerIdForAI,
+    matchBowlerIdForAI,
     peer.role,
     commitCricketAuthorityPick,
   ]);
+
+  const handleToggleBatForAI = (enabled: boolean) => {
+    const current = matchRef.current;
+    if (!current || current.phase !== 'PLAYING' || current.teamMode !== '2v2') return;
+    if (current.reveal?.stage === 'SHAKING') return;
+    const actingSide = getLocalCricketSide(current, localPlayerId, localSide);
+    if (actingSide !== current.battingSide) return;
+    const batLocked = actingSide === 'host' ? current.hostLocked : current.guestLocked;
+    if (batLocked) return;
+
+    soundEngine.playTap();
+    if (current.mode === 'solo' || peer.role === 'host') {
+      setMatch((prev) =>
+        prev ? { ...prev, batForAITakeover: enabled } : prev
+      );
+      if (current.mode === 'online') {
+        peer.sendMessage({
+          type: 'CRICKET_BAT_FOR_AI',
+          playerId: localPlayerId,
+          enabled,
+        });
+      }
+    } else {
+      peer.sendMessage({
+        type: 'CRICKET_BAT_FOR_AI',
+        playerId: localPlayerId,
+        enabled,
+      });
+    }
+  };
 
   const handleToggleBowlForAI = (enabled: boolean) => {
     const current = matchRef.current;
@@ -3083,6 +3810,262 @@ export default function App() {
     }
   };
 
+  const handleAskForTurn = useCallback(
+    (game: ActiveGame) => {
+      if (askTurnPending) return;
+      let toPlayerId: string | null = null;
+      let toPlayerName = 'Teammate';
+      let team: TeamId = 'A';
+      let fromPlayerName = playerNameRef.current || 'Teammate';
+
+      if (game === 'cricket') {
+        const curr = matchRef.current;
+        if (!curr || curr.phase !== 'PLAYING' || curr.teamMode !== '2v2' || !curr.teamPlayers) return;
+        const me = curr.teamPlayers.find((p) => p.id === localPlayerId);
+        if (!me) return;
+        team = me.team;
+        fromPlayerName = me.name;
+        const batTeam: TeamId = curr.battingSide === 'host' ? 'A' : 'B';
+        const activeId = me.team === batTeam ? curr.strikerId : curr.activeBowlerId;
+        const activeP = curr.teamPlayers.find((p) => p.id === activeId);
+        if (!activeP || activeP.isAI || activeP.id === localPlayerId || activeP.team !== me.team) return;
+        toPlayerId = activeP.id;
+        toPlayerName = activeP.name;
+      } else if (game === 'soccer') {
+        const curr = soccerMatchRef.current;
+        if (!curr || curr.phase !== 'AIMING' || curr.teamMode !== '2v2' || !curr.teamPlayers) return;
+        const me = curr.teamPlayers.find((p) => p.id === localPlayerId);
+        if (!me) return;
+        team = me.team;
+        fromPlayerName = me.name;
+        const activeP =
+          curr.teamPlayers.find((p) => p.id === (curr.activeTurnPlayerId ?? '')) ??
+          getPlayerAtTurnSlot(curr.teamPlayers, curr.turnSlotIndex);
+        if (!activeP || activeP.isAI || activeP.id === localPlayerId || activeP.team !== me.team) return;
+        toPlayerId = activeP.id;
+        toPlayerName = activeP.name;
+      } else if (game === 'dots') {
+        const curr = dotsMatchRef.current;
+        if (!curr || curr.phase !== 'PLAYING' || curr.teamMode !== '2v2' || !curr.teamPlayers) return;
+        const me = curr.teamPlayers.find((p) => p.id === localPlayerId);
+        if (!me) return;
+        team = me.team;
+        fromPlayerName = me.name;
+        const activeP =
+          curr.teamPlayers.find((p) => p.id === (curr.activeTurnPlayerId ?? '')) ??
+          getPlayerAtTurnSlot(curr.teamPlayers, curr.turnSlotIndex);
+        if (!activeP || activeP.isAI || activeP.id === localPlayerId || activeP.team !== me.team) return;
+        toPlayerId = activeP.id;
+        toPlayerName = activeP.name;
+      } else if (game === 'bricks') {
+        const curr = bricksMatchRef.current;
+        if (!curr || curr.phase !== 'PLAYING' || curr.teamMode !== '2v2' || !curr.teamPlayers) return;
+        const me = curr.teamPlayers.find((p) => p.id === localPlayerId);
+        if (!me) return;
+        team = me.team;
+        fromPlayerName = me.name;
+        const activeP =
+          curr.teamPlayers.find((p) => p.id === (curr.activeTurnPlayerId ?? '')) ??
+          getPlayerAtTurnSlot(curr.teamPlayers, curr.turnSlotIndex);
+        if (!activeP || activeP.isAI || activeP.id === localPlayerId || activeP.team !== me.team) return;
+        toPlayerId = activeP.id;
+        toPlayerName = activeP.name;
+      } else if (game === 'ludo') {
+        const curr = ludoMatchRef.current;
+        if (!curr || curr.phase !== 'PLAYING' || curr.ludoMode !== '2v2') return;
+        const me = curr.seats.find((s) => s.playerId === localPlayerId);
+        const activeSeat = curr.seats[curr.currentTurnIndex];
+        const activeId = curr.activeTurnOverridePlayerId ?? activeSeat?.playerId;
+        const activePartner = curr.seats.find((s) => s.playerId === activeId);
+        if (!me || !activePartner || activePartner.isAI || activePartner.playerId === localPlayerId || activePartner.team !== me.team) return;
+        team = me.team ?? 'A';
+        fromPlayerName = me.name;
+        toPlayerId = activePartner.playerId;
+        toPlayerName = activePartner.name;
+      }
+
+      if (!toPlayerId) return;
+      soundEngine.playTap();
+      setAskTurnPending(true);
+      scheduleTimer(() => setAskTurnPending(false), 10000);
+
+      const request: TurnHandoverRequest = {
+        requestId: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        game,
+        fromPlayerId: localPlayerId,
+        fromPlayerName,
+        toPlayerId,
+        toPlayerName,
+        team,
+      };
+
+      if (peerRoleRef.current === 'host') {
+        pendingHostHandoversRef.current.set(request.requestId, request);
+        sendMessageRef.current({ type: 'TURN_HANDOVER_REQUEST', request }, toPlayerId);
+      } else {
+        sendMessageRef.current({ type: 'TURN_HANDOVER_REQUEST', request });
+      }
+    },
+    [askTurnPending, localPlayerId, scheduleTimer]
+  );
+
+  const handleRespondHandover = useCallback((accepted: boolean) => {
+    const req = pendingHandoverRequest;
+    if (!req) return;
+    setPendingHandoverRequest(null);
+    soundEngine.playTap();
+
+    if (peerRoleRef.current === 'host') {
+      pendingHostHandoversRef.current.delete(req.requestId);
+      if (accepted) {
+        if (req.game === 'cricket') {
+          const curr = matchRef.current;
+          if (curr && curr.phase === 'PLAYING' && curr.teamMode === '2v2') {
+            const batTeam: TeamId = curr.battingSide === 'host' ? 'A' : 'B';
+            const isReqBatting = req.team === batTeam;
+            const nextState: MatchState = isReqBatting
+              ? {
+                  ...curr,
+                  strikerId: req.fromPlayerId,
+                  nonStrikerId: curr.strikerId,
+                }
+              : {
+                  ...curr,
+                  activeBowlerId: req.fromPlayerId,
+                };
+            matchRef.current = nextState;
+            setMatch(nextState);
+            sendMessageRef.current({ type: 'CRICKET_STATE_SYNC', state: nextState });
+          }
+        } else if (req.game === 'soccer') {
+          const curr = soccerMatchRef.current;
+          if (curr && curr.phase === 'AIMING' && curr.teamMode === '2v2') {
+            const nextState: SoccerMatchState = {
+              ...curr,
+              activeTurnPlayerId: req.fromPlayerId,
+              aiTakeoverPlayerId: null,
+            };
+            soccerMatchRef.current = nextState;
+            setSoccerMatch(nextState);
+            sendMessageRef.current({ type: 'SOCCER_STATE_SYNC', state: nextState });
+          }
+        } else if (req.game === 'dots') {
+          const curr = dotsMatchRef.current;
+          if (curr && curr.phase === 'PLAYING' && curr.teamMode === '2v2') {
+            const nextState: DotsMatchState = {
+              ...curr,
+              activeTurnPlayerId: req.fromPlayerId,
+              aiTakeoverPlayerId: null,
+            };
+            dotsMatchRef.current = nextState;
+            setDotsMatch(nextState);
+            sendMessageRef.current({ type: 'DOTS_STATE_SYNC', state: nextState });
+          }
+        } else if (req.game === 'bricks') {
+          const curr = bricksMatchRef.current;
+          if (curr && curr.phase === 'PLAYING' && curr.teamMode === '2v2') {
+            const nextState: BricksMatchState = {
+              ...curr,
+              activeTurnPlayerId: req.fromPlayerId,
+              aiTakeoverPlayerId: null,
+            };
+            bricksMatchRef.current = nextState;
+            setBricksMatch(nextState);
+            sendMessageRef.current({ type: 'BRICKS_STATE_SYNC', state: nextState });
+          }
+        } else if (req.game === 'ludo') {
+          const curr = ludoMatchRef.current;
+          if (curr && curr.phase === 'PLAYING' && curr.ludoMode === '2v2') {
+            const nextState: LudoMatchState = {
+              ...curr,
+              activeTurnOverridePlayerId: req.fromPlayerId,
+              aiTakeoverPlayerId: null,
+            };
+            ludoMatchRef.current = nextState;
+            setLudoMatch(nextState);
+            sendMessageRef.current({ type: 'LUDO_STATE_SYNC', state: nextState });
+          }
+        }
+      }
+      sendMessageRef.current(
+        { type: 'TURN_HANDOVER_RESPONSE', requestId: req.requestId, accepted },
+        req.fromPlayerId
+      );
+    } else {
+      sendMessageRef.current({
+        type: 'TURN_HANDOVER_RESPONSE',
+        requestId: req.requestId,
+        accepted,
+      });
+    }
+  }, [pendingHandoverRequest]);
+
+  const handlePlayAITurn = useCallback(
+    (game: ActiveGame) => {
+      soundEngine.playTap();
+      const isAuthority = activeMode !== 'online' || peerRoleRef.current === 'host';
+      if (!isAuthority) {
+        sendMessageRef.current({
+          type: 'PLAY_AI_TURN',
+          game,
+          playerId: localPlayerId,
+        });
+        return;
+      }
+
+      if (game === 'soccer') {
+        const curr = soccerMatchRef.current;
+        if (!curr || curr.phase !== 'AIMING' || curr.teamMode !== '2v2') return;
+        const nextState: SoccerMatchState = {
+          ...curr,
+          aiTakeoverPlayerId: localPlayerId,
+        };
+        soccerMatchRef.current = nextState;
+        setSoccerMatch(nextState);
+        if (curr.mode === 'online') {
+          sendMessageRef.current({ type: 'SOCCER_STATE_SYNC', state: nextState });
+        }
+      } else if (game === 'dots') {
+        const curr = dotsMatchRef.current;
+        if (!curr || curr.phase !== 'PLAYING' || curr.teamMode !== '2v2') return;
+        const nextState: DotsMatchState = {
+          ...curr,
+          aiTakeoverPlayerId: localPlayerId,
+        };
+        dotsMatchRef.current = nextState;
+        setDotsMatch(nextState);
+        if (curr.mode === 'online') {
+          sendMessageRef.current({ type: 'DOTS_STATE_SYNC', state: nextState });
+        }
+      } else if (game === 'bricks') {
+        const curr = bricksMatchRef.current;
+        if (!curr || curr.phase !== 'PLAYING' || curr.teamMode !== '2v2') return;
+        const nextState: BricksMatchState = {
+          ...curr,
+          aiTakeoverPlayerId: localPlayerId,
+        };
+        bricksMatchRef.current = nextState;
+        setBricksMatch(nextState);
+        if (curr.mode === 'online') {
+          sendMessageRef.current({ type: 'BRICKS_STATE_SYNC', state: nextState });
+        }
+      } else if (game === 'ludo') {
+        const curr = ludoMatchRef.current;
+        if (!curr || curr.phase !== 'PLAYING' || curr.ludoMode !== '2v2') return;
+        const nextState: LudoMatchState = {
+          ...curr,
+          aiTakeoverPlayerId: localPlayerId,
+        };
+        ludoMatchRef.current = nextState;
+        setLudoMatch(nextState);
+        if (curr.mode === 'online') {
+          sendMessageRef.current({ type: 'LUDO_STATE_SYNC', state: nextState });
+        }
+      }
+    },
+    [activeMode, localPlayerId]
+  );
+
   // Gameplay Pick Action (Hand Cricket 0-6)
   const handlePickNumber = (num: HandNumber) => {
     const current = matchRef.current;
@@ -3097,7 +4080,13 @@ export default function App() {
       const activeBowler = current.teamPlayers.find(
         (p) => p.id === current.activeBowlerId
       );
-      if (isActingBatting && striker?.id !== localPlayerId) return;
+      if (
+        isActingBatting &&
+        striker?.id !== localPlayerId &&
+        !(striker?.isAI && current.batForAITakeover)
+      ) {
+        return;
+      }
       if (
         !isActingBatting &&
         activeBowler?.id !== localPlayerId &&
@@ -3288,11 +4277,16 @@ export default function App() {
       );
 
       if (curr.mode === 'online') {
-        const side: PlayerSide = peerRoleRef.current === 'guest' ? 'guest' : 'host';
+        const myId =
+          peerRoleRef.current === 'guest' ? myPeerIdRef.current || 'guest' : 'host';
+        const fallbackSide: PlayerSide =
+          peerRoleRef.current === 'guest' ? 'guest' : 'host';
+        const side = getLocalTeamSide(curr.teamMode, curr.teamPlayers, myId, fallbackSide);
         sendMessageRef.current({
           type: 'SOCCER_SHOT',
           shotId,
           shooterSide: side,
+          shooterId: myId,
           puckIndex,
           vx,
           vy,
@@ -3323,8 +4317,11 @@ export default function App() {
             ? 'guest'
             : null;
 
+      const is2v2 = curr.teamMode === '2v2' && Boolean(curr.teamPlayers);
       let nextPhase: SoccerPhase;
       let nextTurnSide: PlayerSide;
+      let nextTurnSlotIndex = curr.turnSlotIndex;
+      let nextActiveTurnPlayerId = curr.activeTurnPlayerId;
 
       if (winnerSide) {
         nextPhase = 'MATCH_OVER';
@@ -3332,9 +4329,25 @@ export default function App() {
       } else if (goalScoredBy) {
         nextPhase = 'GOAL_CELEBRATION';
         nextTurnSide = goalScoredBy === 'host' ? 'guest' : 'host';
+        if (is2v2) {
+          nextTurnSlotIndex = advanceTurnSlotToSide(curr.turnSlotIndex, nextTurnSide);
+          nextActiveTurnPlayerId = getPlayerAtTurnSlot(
+            curr.teamPlayers,
+            nextTurnSlotIndex
+          )?.id;
+        }
       } else {
         nextPhase = 'AIMING';
-        nextTurnSide = curr.turnSide === 'host' ? 'guest' : 'host';
+        if (is2v2) {
+          nextTurnSlotIndex = (curr.turnSlotIndex + 1) % 4;
+          nextTurnSide = getTurnSideForSlot(nextTurnSlotIndex);
+          nextActiveTurnPlayerId = getPlayerAtTurnSlot(
+            curr.teamPlayers,
+            nextTurnSlotIndex
+          )?.id;
+        } else {
+          nextTurnSide = curr.turnSide === 'host' ? 'guest' : 'host';
+        }
       }
 
       setSoccerMatch((prev) =>
@@ -3346,6 +4359,9 @@ export default function App() {
               hostScore: nextHostScore,
               guestScore: nextGuestScore,
               turnSide: nextTurnSide,
+              turnSlotIndex: nextTurnSlotIndex,
+              activeTurnPlayerId: nextActiveTurnPlayerId,
+              aiTakeoverPlayerId: null,
               phase: nextPhase,
               shotCount: Math.max(prev.shotCount, shotId),
               lastGoalBy: goalScoredBy,
@@ -3355,10 +4371,22 @@ export default function App() {
       );
 
       if (winnerSide) {
-        const side: PlayerSide =
+        const myId =
+          curr.mode === 'online'
+            ? peerRoleRef.current === 'guest'
+              ? myPeerIdRef.current || 'guest'
+              : 'host'
+            : 'host';
+        const fallbackSide: PlayerSide =
           curr.mode === 'online' && peerRoleRef.current === 'guest' ? 'guest' : 'host';
+        const myEffSide = getLocalTeamSide(
+          curr.teamMode,
+          curr.teamPlayers,
+          myId,
+          fallbackSide
+        );
         scheduleTimer(() => {
-          if (winnerSide === side) {
+          if (winnerSide === myEffSide) {
             soundEngine.playVictory();
           } else {
             soundEngine.playDefeat();
@@ -3375,6 +4403,8 @@ export default function App() {
           hostScore: nextHostScore,
           guestScore: nextGuestScore,
           turnSide: nextTurnSide,
+          turnSlotIndex: nextTurnSlotIndex,
+          activeTurnPlayerId: nextActiveTurnPlayerId,
           phase: nextPhase,
           lastGoalBy: goalScoredBy,
           winnerSide,
@@ -3388,6 +4418,8 @@ export default function App() {
 
           const { pucks: resetPucks, ball: resetBall } = createKickoffFormation();
           const kickOffSide: PlayerSide = goalScoredBy === 'host' ? 'guest' : 'host';
+          const kickSlot = latest.turnSlotIndex;
+          const kickActor = latest.activeTurnPlayerId;
 
           soundEngine.playWhistle();
           setSoccerMatch((prev) =>
@@ -3397,6 +4429,9 @@ export default function App() {
                   pucks: resetPucks,
                   ball: resetBall,
                   turnSide: kickOffSide,
+                  turnSlotIndex: kickSlot,
+                  activeTurnPlayerId: kickActor,
+                  aiTakeoverPlayerId: null,
                   phase: 'AIMING',
                   lastGoalBy: null,
                 }
@@ -3407,6 +4442,8 @@ export default function App() {
             sendMessageRef.current({
               type: 'SOCCER_KICKOFF_RESET',
               kickOffSide,
+              turnSlotIndex: kickSlot,
+              activeTurnPlayerId: kickActor,
               pucks: resetPucks,
               ball: resetBall,
             });
@@ -3421,14 +4458,36 @@ export default function App() {
     const curr = soccerMatchRef.current;
     if (!curr || curr.phase !== 'AIMING') return;
 
-    const nextTurnSide: PlayerSide = curr.turnSide === 'host' ? 'guest' : 'host';
+    const is2v2 = curr.teamMode === '2v2' && Boolean(curr.teamPlayers);
+    const nextTurnSlotIndex = is2v2 ? (curr.turnSlotIndex + 1) % 4 : curr.turnSlotIndex;
+    const nextTurnSide: PlayerSide = is2v2
+      ? getTurnSideForSlot(nextTurnSlotIndex)
+      : curr.turnSide === 'host'
+        ? 'guest'
+        : 'host';
+    const nextActiveTurnPlayerId = is2v2
+      ? getPlayerAtTurnSlot(curr.teamPlayers, nextTurnSlotIndex)?.id
+      : undefined;
+
     soundEngine.playTap();
-    setSoccerMatch((prev) => (prev ? { ...prev, turnSide: nextTurnSide } : prev));
+    setSoccerMatch((prev) =>
+      prev
+        ? {
+            ...prev,
+            turnSide: nextTurnSide,
+            turnSlotIndex: nextTurnSlotIndex,
+            activeTurnPlayerId: nextActiveTurnPlayerId,
+            aiTakeoverPlayerId: null,
+          }
+        : prev
+    );
 
     if (curr.mode === 'online') {
       sendMessageRef.current({
         type: 'SOCCER_TURN_TIMEOUT',
         nextTurnSide,
+        nextTurnSlotIndex,
+        nextActiveTurnPlayerId,
       });
     }
   }, []);
@@ -3444,6 +4503,7 @@ export default function App() {
       setSoccerMatch(
         createInitialSoccerState({
           mode: 'solo',
+          teamMode: curr.teamMode,
           aiDifficulty: curr.aiDifficulty,
           targetGoals: curr.targetGoals,
           hostName: curr.hostName,
@@ -3455,23 +4515,33 @@ export default function App() {
       return;
     }
 
-    const side: PlayerSide = peerRoleRef.current === 'guest' ? 'guest' : 'host';
-    sendMessageRef.current({ type: 'SOCCER_REMATCH_READY', side });
+    const myId =
+      peerRoleRef.current === 'guest' ? myPeerIdRef.current || 'guest' : 'host';
+    const fallbackSide: PlayerSide =
+      peerRoleRef.current === 'guest' ? 'guest' : 'host';
+    const side = getLocalTeamSide(curr.teamMode, curr.teamPlayers, myId, fallbackSide);
+    sendMessageRef.current({ type: 'SOCCER_REMATCH_READY', side, playerId: myId });
 
     setSoccerMatch((prev) => {
       if (!prev) return prev;
+      const readySet = new Set(prev.rematchReadyIds ?? []);
+      readySet.add(myId);
       const updated: SoccerMatchState = {
         ...prev,
         hostRematchReady: side === 'host' ? true : prev.hostRematchReady,
         guestRematchReady: side === 'guest' ? true : prev.guestRematchReady,
+        rematchReadyIds: Array.from(readySet),
       };
-      if (
-        side === 'host' &&
-        updated.hostRematchReady &&
-        updated.guestRematchReady
-      ) {
+      const is2v2 = updated.teamMode === '2v2' && Boolean(updated.teamPlayers);
+      const allHumansReady = is2v2
+        ? updated.teamPlayers!.filter((p) => !p.isAI).every((p) => readySet.has(p.id))
+        : updated.hostRematchReady && updated.guestRematchReady;
+
+      if (peerRoleRef.current === 'host' && allHumansReady) {
         const reset = createInitialSoccerState({
           mode: updated.mode,
+          teamMode: updated.teamMode,
+          teamSlots: cricketSlotsRef.current,
           aiDifficulty: updated.aiDifficulty,
           targetGoals: updated.targetGoals,
           hostName: updated.hostName,
@@ -3495,7 +4565,28 @@ export default function App() {
       const curr = dotsMatchRef.current;
       if (!curr || curr.phase !== 'PLAYING' || curr.turnSide !== side) return;
 
-      const result = applyDotsMove(curr, orientation, index, side);
+      const myId =
+        curr.mode === 'online'
+          ? peerRoleRef.current === 'guest'
+            ? myPeerIdRef.current || 'guest'
+            : 'host'
+          : 'host';
+      const activeActor =
+        curr.teamMode === '2v2' && curr.teamPlayers
+          ? curr.teamPlayers.find((p) => p.id === (curr.activeTurnPlayerId ?? '')) ??
+            getPlayerAtTurnSlot(curr.teamPlayers, curr.turnSlotIndex)
+          : undefined;
+      const actorId =
+        curr.teamMode === '2v2'
+          ? activeActor?.isAI && curr.aiTakeoverPlayerId
+            ? curr.aiTakeoverPlayerId
+            : activeActor?.id ?? myId
+          : myId;
+      const actorName = activeActor?.isAI && curr.aiTakeoverPlayerId
+        ? curr.teamPlayers?.find((p) => p.id === curr.aiTakeoverPlayerId)?.name
+        : activeActor?.name;
+
+      const result = applyDotsMove(curr, orientation, index, side, actorName);
       if (!result) return;
 
       if (result.capturedCount > 0) {
@@ -3508,10 +4599,16 @@ export default function App() {
       }
 
       if (result.nextState.phase === 'MATCH_OVER') {
-        const local: PlayerSide =
+        const fallbackSide: PlayerSide =
           curr.mode === 'online' && peerRoleRef.current === 'guest' ? 'guest' : 'host';
+        const myEffSide = getLocalTeamSide(
+          curr.teamMode,
+          curr.teamPlayers,
+          myId,
+          fallbackSide
+        );
         scheduleTimer(() => {
-          if (result.nextState.winnerSide === local) {
+          if (result.nextState.winnerSide === myEffSide) {
             soundEngine.playVictory();
           } else if (result.nextState.winnerSide !== 'TIE') {
             soundEngine.playDefeat();
@@ -3529,6 +4626,7 @@ export default function App() {
           orientation,
           index,
           side,
+          playerId: actorId,
           moveNumber: result.nextState.totalMoves,
         });
       }
@@ -3546,6 +4644,7 @@ export default function App() {
       setDotsMatch(
         createInitialDotsState({
           mode: 'solo',
+          teamMode: curr.teamMode,
           aiDifficulty: curr.aiDifficulty,
           gridSize: curr.gridSize,
           hostName: curr.hostName,
@@ -3556,23 +4655,33 @@ export default function App() {
       return;
     }
 
-    const side: PlayerSide = peerRoleRef.current === 'guest' ? 'guest' : 'host';
-    sendMessageRef.current({ type: 'DOTS_REMATCH_READY', side });
+    const myId =
+      peerRoleRef.current === 'guest' ? myPeerIdRef.current || 'guest' : 'host';
+    const fallbackSide: PlayerSide =
+      peerRoleRef.current === 'guest' ? 'guest' : 'host';
+    const side = getLocalTeamSide(curr.teamMode, curr.teamPlayers, myId, fallbackSide);
+    sendMessageRef.current({ type: 'DOTS_REMATCH_READY', side, playerId: myId });
 
     setDotsMatch((prev) => {
       if (!prev) return prev;
+      const readySet = new Set(prev.rematchReadyIds ?? []);
+      readySet.add(myId);
       const updated: DotsMatchState = {
         ...prev,
         hostRematchReady: side === 'host' ? true : prev.hostRematchReady,
         guestRematchReady: side === 'guest' ? true : prev.guestRematchReady,
+        rematchReadyIds: Array.from(readySet),
       };
-      if (
-        side === 'host' &&
-        updated.hostRematchReady &&
-        updated.guestRematchReady
-      ) {
+      const is2v2 = updated.teamMode === '2v2' && Boolean(updated.teamPlayers);
+      const allHumansReady = is2v2
+        ? updated.teamPlayers!.filter((p) => !p.isAI).every((p) => readySet.has(p.id))
+        : updated.hostRematchReady && updated.guestRematchReady;
+
+      if (peerRoleRef.current === 'host' && allHumansReady) {
         const reset = createInitialDotsState({
           mode: updated.mode,
+          teamMode: updated.teamMode,
+          teamSlots: cricketSlotsRef.current,
           aiDifficulty: updated.aiDifficulty,
           gridSize: updated.gridSize,
           hostName: updated.hostName,
@@ -3594,8 +4703,15 @@ export default function App() {
     const curr = bricksMatchRef.current;
     if (!curr || curr.phase !== 'SETUP') return;
 
-    const side: PlayerSide =
+    const myId =
+      curr.mode === 'online'
+        ? peerRoleRef.current === 'guest'
+          ? myPeerIdRef.current || 'guest'
+          : 'host'
+        : 'host';
+    const fallbackSide: PlayerSide =
       curr.mode === 'online' && peerRoleRef.current === 'guest' ? 'guest' : 'host';
+    const side = getLocalTeamSide(curr.teamMode, curr.teamPlayers, myId, fallbackSide);
 
     localBricksSecretRef.current = setup;
     setLocalBricksSecret(setup);
@@ -3614,12 +4730,21 @@ export default function App() {
         ...prev,
         hostReady: nextHostReady,
         guestReady: nextGuestReady,
+        teamADefenderId: side === 'host' ? myId : prev.teamADefenderId,
+        teamBDefenderId: side === 'guest' ? myId : prev.teamBDefenderId,
         phase: bothReady ? 'PLAYING' : 'SETUP',
       };
     });
 
     if (curr.mode === 'online') {
-      sendMessageRef.current({ type: 'BRICKS_LOCKED', side });
+      sendMessageRef.current({ type: 'BRICKS_LOCKED', side, playerId: myId });
+      if (curr.teamMode === '2v2') {
+        sendMessageRef.current({
+          type: 'BRICKS_TEAM_SECRET_SYNC',
+          team: side === 'host' ? 'A' : 'B',
+          secret: setup,
+        });
+      }
     }
   }, []);
 
@@ -3643,11 +4768,54 @@ export default function App() {
       bricksSeqRef.current += 1;
       const seq = bricksSeqRef.current;
 
-      if (curr.mode === 'solo') {
+      const myId =
+        curr.mode === 'online'
+          ? peerRoleRef.current === 'guest'
+            ? myPeerIdRef.current || 'guest'
+            : 'host'
+          : 'host';
+      const fallbackSide: PlayerSide =
+        curr.mode === 'online' && peerRoleRef.current === 'guest' ? 'guest' : 'host';
+      const myEffSide = getLocalTeamSide(
+        curr.teamMode,
+        curr.teamPlayers,
+        myId,
+        fallbackSide
+      );
+      const activeActor =
+        curr.teamMode === '2v2' && curr.teamPlayers
+          ? curr.teamPlayers.find((p) => p.id === (curr.activeTurnPlayerId ?? '')) ??
+            getPlayerAtTurnSlot(curr.teamPlayers, curr.turnSlotIndex)
+          : undefined;
+      const attackerId =
+        curr.teamMode === '2v2'
+          ? activeActor?.isAI && curr.aiTakeoverPlayerId
+            ? curr.aiTakeoverPlayerId
+            : activeActor?.id ?? myId
+          : myId;
+      const attackerName = activeActor?.isAI && curr.aiTakeoverPlayerId
+        ? curr.teamPlayers?.find((p) => p.id === curr.aiTakeoverPlayerId)?.name
+        : activeActor?.name;
+
+      const defenderTeam: TeamId = attackerSide === 'host' ? 'B' : 'A';
+      const defenderSide: PlayerSide = defenderTeam === 'A' ? 'host' : 'guest';
+
+      const canEvaluateDirectly =
+        curr.mode === 'solo' ||
+        (curr.teamMode === '2v2' &&
+          peerRoleRef.current === 'host' &&
+          (!hasHumanOnTeam(curr.teamPlayers, defenderTeam) ||
+            (defenderSide === myEffSide && localBricksSecretRef.current !== null)));
+
+      if (canEvaluateDirectly) {
         const defenderSecret =
-          attackerSide === 'host'
-            ? aiBricksSecretRef.current
-            : localBricksSecretRef.current;
+          defenderSide === 'host'
+            ? hasHumanOnTeam(curr.teamPlayers, 'A') || curr.mode === 'solo'
+              ? localBricksSecretRef.current
+              : aiTeamASecretRef.current
+            : curr.mode === 'online' && hasHumanOnTeam(curr.teamPlayers, 'B')
+              ? localBricksSecretRef.current
+              : aiTeamBSecretRef.current;
         if (!defenderSecret) return;
 
         const alreadyRevealedSlots =
@@ -3667,36 +4835,42 @@ export default function App() {
           soundEngine.playBrickSmash();
         }
 
-        const next = applyBricksSmashResult(curr, {
+        const resultPayload = {
+          type: 'BRICKS_SMASH_RESULT' as const,
           attackerSide,
+          attackerName,
           brickIndex,
           hit: evalRes.hit,
           letter: evalRes.letter,
           letterIndex: evalRes.letterIndex,
           isVictory: evalRes.isVictory,
-          defenderSecretWord: evalRes.isVictory
-            ? defenderSecret.word
-            : undefined,
-          defenderPlacements: evalRes.isVictory
-            ? defenderSecret.placements
-            : undefined,
+          defenderSecretWord: evalRes.isVictory ? defenderSecret.word : undefined,
+          defenderPlacements: evalRes.isVictory ? defenderSecret.placements : undefined,
           seq,
-        });
+        };
+
+        const next = applyBricksSmashResult(curr, resultPayload);
 
         const finalNext: BricksMatchState =
           next.phase === 'MATCH_OVER'
             ? {
                 ...next,
                 hostRevealedSecretWord:
-                  localBricksSecretRef.current?.word ?? next.hostRevealedSecretWord,
+                  (defenderSide === 'host'
+                    ? defenderSecret.word
+                    : localBricksSecretRef.current?.word ?? aiTeamASecretRef.current?.word) ??
+                  next.hostRevealedSecretWord,
                 guestRevealedSecretWord:
-                  aiBricksSecretRef.current?.word ?? next.guestRevealedSecretWord,
+                  (defenderSide === 'guest'
+                    ? defenderSecret.word
+                    : aiTeamBSecretRef.current?.word ?? localBricksSecretRef.current?.word) ??
+                  next.guestRevealedSecretWord,
               }
             : next;
 
         if (finalNext.phase === 'MATCH_OVER') {
           scheduleTimer(() => {
-            if (finalNext.winnerSide === 'host') {
+            if (finalNext.winnerSide === myEffSide) {
               soundEngine.playVictory();
             } else {
               soundEngine.playDefeat();
@@ -3705,10 +4879,13 @@ export default function App() {
         }
 
         setBricksMatch(finalNext);
+        if (curr.mode === 'online') {
+          sendMessageRef.current(resultPayload);
+        }
         return;
       }
 
-      // Online 1v1 PeerJS: optimistic pending lock + request defender evaluation
+      // Online PeerJS: optimistic pending lock + request defender evaluation
       setBricksMatch((prev) =>
         prev
           ? { ...prev, pendingSmash: { attackerSide, brickIndex } }
@@ -3717,6 +4894,7 @@ export default function App() {
       sendMessageRef.current({
         type: 'BRICKS_SMASH_REQUEST',
         attackerSide,
+        attackerId,
         brickIndex,
         seq,
       });
@@ -3748,11 +4926,54 @@ export default function App() {
       bricksSeqRef.current += 1;
       const seq = bricksSeqRef.current;
 
-      if (curr.mode === 'solo') {
+      const myId =
+        curr.mode === 'online'
+          ? peerRoleRef.current === 'guest'
+            ? myPeerIdRef.current || 'guest'
+            : 'host'
+          : 'host';
+      const fallbackSide: PlayerSide =
+        curr.mode === 'online' && peerRoleRef.current === 'guest' ? 'guest' : 'host';
+      const myEffSide = getLocalTeamSide(
+        curr.teamMode,
+        curr.teamPlayers,
+        myId,
+        fallbackSide
+      );
+      const activeActor =
+        curr.teamMode === '2v2' && curr.teamPlayers
+          ? curr.teamPlayers.find((p) => p.id === (curr.activeTurnPlayerId ?? '')) ??
+            getPlayerAtTurnSlot(curr.teamPlayers, curr.turnSlotIndex)
+          : undefined;
+      const attackerId =
+        curr.teamMode === '2v2'
+          ? activeActor?.isAI && curr.aiTakeoverPlayerId
+            ? curr.aiTakeoverPlayerId
+            : activeActor?.id ?? myId
+          : myId;
+      const attackerName = activeActor?.isAI && curr.aiTakeoverPlayerId
+        ? curr.teamPlayers?.find((p) => p.id === curr.aiTakeoverPlayerId)?.name
+        : activeActor?.name;
+
+      const defenderTeam: TeamId = attackerSide === 'host' ? 'B' : 'A';
+      const defenderSide: PlayerSide = defenderTeam === 'A' ? 'host' : 'guest';
+
+      const canEvaluateDirectly =
+        curr.mode === 'solo' ||
+        (curr.teamMode === '2v2' &&
+          peerRoleRef.current === 'host' &&
+          (!hasHumanOnTeam(curr.teamPlayers, defenderTeam) ||
+            (defenderSide === myEffSide && localBricksSecretRef.current !== null)));
+
+      if (canEvaluateDirectly) {
         const defenderSecret =
-          attackerSide === 'host'
-            ? aiBricksSecretRef.current
-            : localBricksSecretRef.current;
+          defenderSide === 'host'
+            ? hasHumanOnTeam(curr.teamPlayers, 'A') || curr.mode === 'solo'
+              ? localBricksSecretRef.current
+              : aiTeamASecretRef.current
+            : curr.mode === 'online' && hasHumanOnTeam(curr.teamPlayers, 'B')
+              ? localBricksSecretRef.current
+              : aiTeamBSecretRef.current;
         if (!defenderSecret) return;
 
         const correct =
@@ -3760,7 +4981,7 @@ export default function App() {
 
         if (correct) {
           scheduleTimer(() => {
-            if (attackerSide === 'host') {
+            if (attackerSide === myEffSide) {
               soundEngine.playVictory();
             } else {
               soundEngine.playDefeat();
@@ -3770,31 +4991,44 @@ export default function App() {
           soundEngine.playWrongGuess();
         }
 
-        const next = applyBricksGuessResult(curr, {
+        const resultPayload = {
+          type: 'BRICKS_GUESS_RESULT' as const,
           attackerSide,
+          attackerName,
           guess: cleanedGuess,
           correct,
           defenderSecretWord: correct ? defenderSecret.word : undefined,
           defenderPlacements: correct ? defenderSecret.placements : undefined,
           seq,
-        });
+        };
+
+        const next = applyBricksGuessResult(curr, resultPayload);
 
         const finalNext: BricksMatchState =
           next.phase === 'MATCH_OVER'
             ? {
                 ...next,
                 hostRevealedSecretWord:
-                  localBricksSecretRef.current?.word ?? next.hostRevealedSecretWord,
+                  (defenderSide === 'host'
+                    ? defenderSecret.word
+                    : localBricksSecretRef.current?.word ?? aiTeamASecretRef.current?.word) ??
+                  next.hostRevealedSecretWord,
                 guestRevealedSecretWord:
-                  aiBricksSecretRef.current?.word ?? next.guestRevealedSecretWord,
+                  (defenderSide === 'guest'
+                    ? defenderSecret.word
+                    : aiTeamBSecretRef.current?.word ?? localBricksSecretRef.current?.word) ??
+                  next.guestRevealedSecretWord,
               }
             : next;
 
         setBricksMatch(finalNext);
+        if (curr.mode === 'online') {
+          sendMessageRef.current(resultPayload);
+        }
         return;
       }
 
-      // Online 1v1 PeerJS: optimistic pending guess + request defender check
+      // Online PeerJS: optimistic pending guess + request defender check
       setBricksMatch((prev) =>
         prev
           ? { ...prev, pendingGuess: { attackerSide, guess: cleanedGuess } }
@@ -3803,6 +5037,7 @@ export default function App() {
       sendMessageRef.current({
         type: 'BRICKS_GUESS_REQUEST',
         attackerSide,
+        attackerId,
         guess: cleanedGuess,
         seq,
       });
@@ -3819,10 +5054,12 @@ export default function App() {
       clearTimers();
       localBricksSecretRef.current = null;
       setLocalBricksSecret(null);
-      aiBricksSecretRef.current = createAISecretSetup(curr.wordLength);
+      aiTeamASecretRef.current = null;
+      aiTeamBSecretRef.current = createAISecretSetup(curr.wordLength);
       setBricksMatch(
         createInitialBricksState({
           mode: 'solo',
+          teamMode: curr.teamMode,
           aiDifficulty: curr.aiDifficulty,
           wordLength: curr.wordLength,
           wordRule: curr.wordRule,
@@ -3834,23 +5071,33 @@ export default function App() {
       return;
     }
 
-    const side: PlayerSide = peerRoleRef.current === 'guest' ? 'guest' : 'host';
-    sendMessageRef.current({ type: 'BRICKS_REMATCH_READY', side });
+    const myId =
+      peerRoleRef.current === 'guest' ? myPeerIdRef.current || 'guest' : 'host';
+    const fallbackSide: PlayerSide =
+      peerRoleRef.current === 'guest' ? 'guest' : 'host';
+    const side = getLocalTeamSide(curr.teamMode, curr.teamPlayers, myId, fallbackSide);
+    sendMessageRef.current({ type: 'BRICKS_REMATCH_READY', side, playerId: myId });
 
     setBricksMatch((prev) => {
       if (!prev) return prev;
+      const readySet = new Set(prev.rematchReadyIds ?? []);
+      readySet.add(myId);
       const updated: BricksMatchState = {
         ...prev,
         hostRematchReady: side === 'host' ? true : prev.hostRematchReady,
         guestRematchReady: side === 'guest' ? true : prev.guestRematchReady,
+        rematchReadyIds: Array.from(readySet),
       };
-      if (
-        side === 'host' &&
-        updated.hostRematchReady &&
-        updated.guestRematchReady
-      ) {
+      const is2v2 = updated.teamMode === '2v2' && Boolean(updated.teamPlayers);
+      const allHumansReady = is2v2
+        ? updated.teamPlayers!.filter((p) => !p.isAI).every((p) => readySet.has(p.id))
+        : updated.hostRematchReady && updated.guestRematchReady;
+
+      if (peerRoleRef.current === 'host' && allHumansReady) {
         const reset = createInitialBricksState({
           mode: updated.mode,
+          teamMode: updated.teamMode,
+          teamSlots: cricketSlotsRef.current,
           aiDifficulty: updated.aiDifficulty,
           wordLength: updated.wordLength,
           wordRule: updated.wordRule,
@@ -3858,6 +5105,14 @@ export default function App() {
           guestName: updated.guestName,
           firstTurnSide: 'host',
         });
+        aiTeamASecretRef.current =
+          reset.teamMode === '2v2' && !hasHumanOnTeam(reset.teamPlayers, 'A')
+            ? createAISecretSetup(reset.wordLength)
+            : null;
+        aiTeamBSecretRef.current =
+          reset.teamMode === '2v2' && !hasHumanOnTeam(reset.teamPlayers, 'B')
+            ? createAISecretSetup(reset.wordLength)
+            : null;
         scheduleTimer(() => {
           localBricksSecretRef.current = null;
           setLocalBricksSecret(null);
@@ -3884,7 +5139,12 @@ export default function App() {
 
     if (curr.mode === 'online' && peerRoleRef.current === 'guest') {
       const activeSeat = curr.seats[curr.currentTurnIndex];
-      if (!activeSeat || activeSeat.playerId !== myId) return;
+      const canAct =
+        activeSeat &&
+        (activeSeat.isAI
+          ? curr.aiTakeoverPlayerId === myId
+          : (curr.activeTurnOverridePlayerId ?? activeSeat.playerId) === myId);
+      if (!canAct) return;
       sendMessageRef.current({ type: 'LUDO_ROLL_REQUEST', playerId: myId });
       return;
     }
@@ -3914,7 +5174,12 @@ export default function App() {
 
       if (curr.mode === 'online' && peerRoleRef.current === 'guest') {
         const activeSeat = curr.seats[curr.currentTurnIndex];
-        if (!activeSeat || activeSeat.playerId !== myId) return;
+        const canAct =
+          activeSeat &&
+          (activeSeat.isAI
+            ? curr.aiTakeoverPlayerId === myId
+            : (curr.activeTurnOverridePlayerId ?? activeSeat.playerId) === myId);
+        if (!canAct) return;
         sendMessageRef.current({
           type: 'LUDO_MOVE_REQUEST',
           playerId: myId,
@@ -3968,6 +5233,7 @@ export default function App() {
       lastLudoSoundSeqRef.current = 0;
       const reset = createInitialLudoState({
         mode: 'solo',
+        ludoMode: curr.ludoMode,
         aiDifficulty: curr.aiDifficulty,
         playerCount: curr.playerCount,
         tokensPerPlayer: curr.tokensPerPlayer,
@@ -3998,6 +5264,8 @@ export default function App() {
       lastLudoSoundSeqRef.current = 0;
       const reset = createInitialLudoState({
         mode: 'online',
+        ludoMode: curr.ludoMode,
+        teamSlots: cricketSlotsRef.current,
         aiDifficulty: curr.aiDifficulty,
         playerCount: curr.playerCount,
         tokensPerPlayer: curr.tokensPerPlayer,
@@ -4039,6 +5307,7 @@ export default function App() {
         joinCodeInput={joinCodeInput}
         setJoinCodeInput={setJoinCodeInput}
         connectionStatus={peer.status}
+        joinStage={peer.joinStage}
         connectionError={peer.error}
         opponentName={opponentName}
         connectedPeersCount={peer.connectedPeersCount}
@@ -4050,6 +5319,14 @@ export default function App() {
         }
         cricketTeamMode={cricketTeamMode}
         onChangeCricketTeamMode={handleChangeCricketTeamMode}
+        soccerTeamMode={soccerTeamMode}
+        onChangeSoccerTeamMode={handleChangeSoccerTeamMode}
+        dotsTeamMode={dotsTeamMode}
+        onChangeDotsTeamMode={handleChangeDotsTeamMode}
+        bricksTeamMode={bricksTeamMode}
+        onChangeBricksTeamMode={handleChangeBricksTeamMode}
+        ludoMode={ludoMode}
+        onChangeLudoMode={handleChangeLudoMode}
         cricketSlots={cricketSlots}
         onTapCricketSlot={handleTapCricketSlot}
         pendingSwapRequest={pendingSwapRequest}
@@ -4087,11 +5364,15 @@ export default function App() {
   }
 
   if (isInSoccer && soccerMatch) {
+    const isRoomHost = soccerMatch.mode === 'solo' || peer.role === 'host';
     return (
       <>
         <FlickSoccerArena
           match={soccerMatch}
           localSide={localSide}
+          localPlayerId={localPlayerId}
+          isRoomHost={isRoomHost}
+          askPending={askTurnPending}
           connectionStatus={peer.status}
           muted={muted}
           onToggleMute={handleToggleMute}
@@ -4104,6 +5385,8 @@ export default function App() {
           onShotResolved={handleSoccerShotResolved}
           onTurnTimeout={handleSoccerTurnTimeout}
           onRematch={handleSoccerRematch}
+          onAskForTurn={() => handleAskForTurn('soccer')}
+          onPlayAITurn={() => handlePlayAITurn('soccer')}
           messages={messages}
           unreadCount={unreadCount}
           floatingBubble={floatingBubble}
@@ -4120,16 +5403,25 @@ export default function App() {
           activeGame="soccer"
           onSendMessage={handleSendChat}
         />
+
+        <TurnHandoverModal
+          request={pendingHandoverRequest}
+          onRespond={handleRespondHandover}
+        />
       </>
     );
   }
 
   if (isInDots && dotsMatch) {
+    const isRoomHost = dotsMatch.mode === 'solo' || peer.role === 'host';
     return (
       <>
         <DotsBoxesArena
           match={dotsMatch}
           localSide={localSide}
+          localPlayerId={localPlayerId}
+          isRoomHost={isRoomHost}
+          askPending={askTurnPending}
           connectionStatus={peer.status}
           muted={muted}
           onToggleMute={handleToggleMute}
@@ -4138,6 +5430,8 @@ export default function App() {
           onSwitchGame={handleSwitchGame}
           onDrawLine={handleDotsDrawLine}
           onRematch={handleDotsRematch}
+          onAskForTurn={() => handleAskForTurn('dots')}
+          onPlayAITurn={() => handlePlayAITurn('dots')}
           messages={messages}
           unreadCount={unreadCount}
           floatingBubble={floatingBubble}
@@ -4154,16 +5448,25 @@ export default function App() {
           activeGame="dots"
           onSendMessage={handleSendChat}
         />
+
+        <TurnHandoverModal
+          request={pendingHandoverRequest}
+          onRespond={handleRespondHandover}
+        />
       </>
     );
   }
 
   if (isInBricks && bricksMatch) {
+    const isRoomHost = bricksMatch.mode === 'solo' || peer.role === 'host';
     return (
       <>
         <WordBricksArena
           match={bricksMatch}
           localSide={localSide}
+          localPlayerId={localPlayerId}
+          isRoomHost={isRoomHost}
+          askPending={askTurnPending}
           localSecret={localBricksSecret}
           connectionStatus={peer.status}
           muted={muted}
@@ -4175,6 +5478,8 @@ export default function App() {
           onSmashBrick={handleBricksSmashBrick}
           onGuessWord={handleBricksGuessWord}
           onRematch={handleBricksRematch}
+          onAskForTurn={() => handleAskForTurn('bricks')}
+          onPlayAITurn={() => handlePlayAITurn('bricks')}
           messages={messages}
           unreadCount={unreadCount}
           floatingBubble={floatingBubble}
@@ -4191,6 +5496,11 @@ export default function App() {
           activeGame="bricks"
           onSendMessage={handleSendChat}
         />
+
+        <TurnHandoverModal
+          request={pendingHandoverRequest}
+          onRespond={handleRespondHandover}
+        />
       </>
     );
   }
@@ -4204,6 +5514,7 @@ export default function App() {
           match={ludoMatch}
           localPlayerId={localPlayerId}
           isAuthority={isLudoAuthority}
+          askPending={askTurnPending}
           connectionStatus={peer.status}
           muted={muted}
           onToggleMute={handleToggleMute}
@@ -4214,6 +5525,8 @@ export default function App() {
           onMoveToken={handleLudoMoveToken}
           onAutoAdvanceTurn={handleLudoAutoAdvanceTurn}
           onRematch={handleLudoRematch}
+          onAskForTurn={() => handleAskForTurn('ludo')}
+          onPlayAITurn={() => handlePlayAITurn('ludo')}
           messages={messages}
           unreadCount={unreadCount}
           floatingBubble={floatingBubble}
@@ -4229,6 +5542,11 @@ export default function App() {
           localPlayerId={localPlayerId}
           activeGame="ludo"
           onSendMessage={handleSendChat}
+        />
+
+        <TurnHandoverModal
+          request={pendingHandoverRequest}
+          onRespond={handleRespondHandover}
         />
       </>
     );
@@ -4270,7 +5588,10 @@ export default function App() {
         onExit={handleLeaveRoom}
         onSwitchGame={handleSwitchGame}
         onPickNumber={handlePickNumber}
+        onToggleBatForAI={handleToggleBatForAI}
         onToggleBowlForAI={handleToggleBowlForAI}
+        onAskForTurn={() => handleAskForTurn('cricket')}
+        askPending={askTurnPending}
         onStartNextInnings={handleStartNextInnings}
         messages={messages}
         unreadCount={unreadCount}
@@ -4298,6 +5619,11 @@ export default function App() {
           onExitLobby={handleLeaveRoom}
         />
       )}
+
+      <TurnHandoverModal
+        request={pendingHandoverRequest}
+        onRespond={handleRespondHandover}
+      />
     </>
   );
 }

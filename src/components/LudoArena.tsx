@@ -32,11 +32,13 @@ import {
   START_OFFSET,
 } from '../utils/ludoEngine';
 import { GameSwitcherBar } from './GameSwitcherBar';
+import { TeamTurnBanner } from './TeamTurnBanner';
 
 interface LudoArenaProps {
   match: LudoMatchState;
   localPlayerId: string;
   isAuthority: boolean; // true in solo mode, or true on Host in online mode
+  askPending?: boolean;
   connectionStatus: ConnectionStatus;
   muted: boolean;
   onToggleMute: () => void;
@@ -47,6 +49,8 @@ interface LudoArenaProps {
   onMoveToken: (tokenIndex: number) => void;
   onAutoAdvanceTurn: () => void;
   onRematch: () => void;
+  onAskForTurn?: () => void;
+  onPlayAITurn?: () => void;
   // Shared live chat
   messages: ChatMessage[];
   unreadCount: number;
@@ -114,6 +118,7 @@ export const LudoArena: React.FC<LudoArenaProps> = ({
   match,
   localPlayerId,
   isAuthority,
+  askPending = false,
   connectionStatus,
   muted,
   onToggleMute,
@@ -124,6 +129,8 @@ export const LudoArena: React.FC<LudoArenaProps> = ({
   onMoveToken,
   onAutoAdvanceTurn,
   onRematch,
+  onAskForTurn,
+  onPlayAITurn,
   messages,
   unreadCount,
   floatingBubble,
@@ -140,12 +147,29 @@ export const LudoArena: React.FC<LudoArenaProps> = ({
   matchRef.current = match;
 
   const isOnline = match.mode === 'online';
+  const is2v2 = match.ludoMode === '2v2';
   const activeSeat = match.seats[match.currentTurnIndex];
   const localSeat = match.seats.find((s) => s.playerId === localPlayerId) ?? match.seats[0];
+  const localTeam = localSeat?.team;
+  const effectiveActivePlayerId = match.activeTurnOverridePlayerId || activeSeat?.playerId;
+  const isTakeoverActive = Boolean(
+    is2v2 && activeSeat?.isAI && match.aiTakeoverPlayerId === localPlayerId
+  );
   const isMyTurn =
     match.phase === 'PLAYING' &&
-    activeSeat?.playerId === localPlayerId &&
-    !activeSeat.isAI;
+    ((effectiveActivePlayerId === localPlayerId && !activeSeat?.isAI) || isTakeoverActive);
+
+  const isPartnerTurn =
+    is2v2 &&
+    match.phase === 'PLAYING' &&
+    Boolean(activeSeat && !activeSeat.isAI && activeSeat.team && activeSeat.team === localTeam) &&
+    effectiveActivePlayerId !== localPlayerId &&
+    !match.aiTakeoverPlayerId;
+  const isAITeammateTurn =
+    is2v2 &&
+    match.phase === 'PLAYING' &&
+    Boolean(activeSeat?.isAI && activeSeat.team && activeSeat.team === localTeam) &&
+    !match.aiTakeoverPlayerId;
 
   const activeColorMeta = LUDO_COLOR_META[activeSeat?.color ?? 'red'];
   const recentTwoMessages = messages.slice(-2);
@@ -201,7 +225,7 @@ export const LudoArena: React.FC<LudoArenaProps> = ({
       match.phase !== 'PLAYING' ||
       match.turnStep !== 'MOVE' ||
       !activeSeat ||
-      activeSeat.isAI ||
+      (activeSeat.isAI && !match.aiTakeoverPlayerId) ||
       match.legalTokenIndices.length !== 1
     ) {
       return;
@@ -224,46 +248,73 @@ export const LudoArena: React.FC<LudoArenaProps> = ({
     match.turnStep,
     match.diceSeq,
     match.legalTokenIndices,
+    match.aiTakeoverPlayerId,
     activeSeat,
     onMoveToken,
   ]);
 
-  // 3) Smart AI Bot Driver (rolls & moves automatically on Host/Solo)
+  // 3) Smart AI Bot Driver (rolls & moves automatically on Host/Solo; waits 2s if human teammate can take over)
   useEffect(() => {
-    if (!isAuthority || match.phase !== 'PLAYING' || !activeSeat || !activeSeat.isAI) {
+    if (
+      !isAuthority ||
+      match.phase !== 'PLAYING' ||
+      !activeSeat ||
+      !activeSeat.isAI ||
+      Boolean(match.aiTakeoverPlayerId)
+    ) {
       return;
     }
 
+    const hasHumanPartner =
+      is2v2 &&
+      Boolean(activeSeat.team) &&
+      match.seats.some((s) => s.team === activeSeat.team && !s.isAI);
+
     if (match.turnStep === 'ROLL') {
+      const delay = hasHumanPartner ? 2000 : 560;
       const t = window.setTimeout(() => {
         const latest = matchRef.current;
         const currSeat = latest.seats[latest.currentTurnIndex];
-        if (latest.phase === 'PLAYING' && latest.turnStep === 'ROLL' && currSeat?.isAI) {
+        if (
+          latest.phase === 'PLAYING' &&
+          latest.turnStep === 'ROLL' &&
+          currSeat?.isAI &&
+          !latest.aiTakeoverPlayerId
+        ) {
           onRollDice();
         }
-      }, 560);
+      }, delay);
       return () => window.clearTimeout(t);
     }
 
     if (match.turnStep === 'MOVE') {
+      const delay = hasHumanPartner ? 2000 : 620;
       const t = window.setTimeout(() => {
         const latest = matchRef.current;
         const currSeat = latest.seats[latest.currentTurnIndex];
-        if (latest.phase === 'PLAYING' && latest.turnStep === 'MOVE' && currSeat?.isAI) {
+        if (
+          latest.phase === 'PLAYING' &&
+          latest.turnStep === 'MOVE' &&
+          currSeat?.isAI &&
+          !latest.aiTakeoverPlayerId
+        ) {
           const chosen = chooseAILudoMove(latest);
           if (chosen !== null) {
             onMoveToken(chosen);
           }
         }
-      }, 620);
+      }, delay);
       return () => window.clearTimeout(t);
     }
   }, [
     isAuthority,
+    is2v2,
     match.phase,
     match.turnStep,
     match.currentTurnIndex,
     match.diceSeq,
+    match.aiTakeoverPlayerId,
+    match.seats,
     activeSeat,
     onRollDice,
     onMoveToken,
@@ -284,14 +335,16 @@ export const LudoArena: React.FC<LudoArenaProps> = ({
     const list: RawTok[] = [];
     match.seats.forEach((seat) => {
       const isActiveSeat = seat.color === activeSeat?.color;
+      const canControlSeat =
+        (!seat.isAI && (match.activeTurnOverridePlayerId || seat.playerId) === localPlayerId) ||
+        (seat.isAI && match.aiTakeoverPlayerId === localPlayerId);
       seat.tokens.forEach((prog, tokenIndex) => {
         const [row, col] = getTokenBoardCoord(seat.color, tokenIndex, prog);
         const isMovable =
           match.phase === 'PLAYING' &&
           match.turnStep === 'MOVE' &&
           isActiveSeat &&
-          !seat.isAI &&
-          seat.playerId === localPlayerId &&
+          canControlSeat &&
           match.legalTokenIndices.includes(tokenIndex);
         list.push({
           color: seat.color,
@@ -470,6 +523,7 @@ export const LudoArena: React.FC<LudoArenaProps> = ({
                   </div>
 
                   <span className="font-mono text-[10px] sm:text-[11px] font-bold text-slate-200 tabular-nums shrink-0">
+                    {is2v2 && seat.team ? `${seat.team} ` : ''}
                     {seat.finishedRank
                       ? `#${seat.finishedRank}`
                       : `${homeCount}/${match.tokensPerPlayer}`}
@@ -478,6 +532,20 @@ export const LudoArena: React.FC<LudoArenaProps> = ({
               );
             })}
           </section>
+
+          {is2v2 && match.phase === 'PLAYING' && activeSeat && (
+            <TeamTurnBanner
+              roleLabel={`Team ${activeSeat.team ?? 'A'}`}
+              activePlayerName={activeSeat.name}
+              isMyTurn={isMyTurn && !isTakeoverActive}
+              isPartnerTurn={isPartnerTurn}
+              isAITeammateTurn={isAITeammateTurn}
+              isTakeoverActive={isTakeoverActive}
+              onAskForTurn={onAskForTurn}
+              onPlayAITurn={onPlayAITurn}
+              askPending={askPending}
+            />
+          )}
 
           {isOnline && connectionStatus !== 'connected' && (
             <div className="flex items-center justify-between gap-2 rounded-xl bg-rose-500/15 border border-rose-400/35 px-2.5 py-1 text-[11px] text-rose-200 shrink-0">
@@ -1058,10 +1126,18 @@ export const LudoArena: React.FC<LudoArenaProps> = ({
                 <Trophy className="w-7 h-7" />
               </div>
               <p className="text-xs font-semibold tracking-wide text-slate-400">
-                Ludo Podium · {match.playerCount} Players
+                {is2v2
+                  ? 'Ludo 2v2 Teams · Red & Yellow vs Green & Blue'
+                  : `Ludo Podium · ${match.playerCount} Players`}
               </p>
               <h2 className="font-display text-2xl sm:text-3xl font-extrabold text-white">
-                {match.seats.find((s) => s.color === match.finishOrder[0])?.name || 'Winner'} Wins!
+                {is2v2 && match.winningTeam
+                  ? `Team ${match.winningTeam} Wins! (${
+                      match.winningTeam === 'A' ? 'Red & Yellow' : 'Green & Blue'
+                    })`
+                  : `${
+                      match.seats.find((s) => s.color === match.finishOrder[0])?.name || 'Winner'
+                    } Wins!`}
               </h2>
             </div>
 

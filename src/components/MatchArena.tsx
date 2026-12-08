@@ -30,6 +30,7 @@ import {
 } from '../utils/gameEngine';
 import { GameSwitcherBar } from './GameSwitcherBar';
 import { HandIcon } from './HandIcon';
+import { TeamTurnBanner } from './TeamTurnBanner';
 
 interface MatchArenaProps {
   match: MatchState;
@@ -44,7 +45,10 @@ interface MatchArenaProps {
   onExit: () => void;
   onSwitchGame: (game: ActiveGame) => void;
   onPickNumber: (num: HandNumber) => void;
+  onToggleBatForAI?: (enabled: boolean) => void;
   onToggleBowlForAI?: (enabled: boolean) => void;
+  onAskForTurn?: () => void;
+  askPending?: boolean;
   onStartNextInnings: () => void;
   // Chat props (online)
   messages: ChatMessage[];
@@ -70,7 +74,10 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
   onExit,
   onSwitchGame,
   onPickNumber,
+  onToggleBatForAI,
   onToggleBowlForAI,
+  onAskForTurn,
+  askPending = false,
   onStartNextInnings,
   messages,
   unreadCount,
@@ -105,6 +112,12 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
     ? match.teamPlayers?.find((p) => p.id === match.activeBowlerId)
     : undefined;
 
+  const canBatForAI =
+    is2v2 &&
+    match.phase === 'PLAYING' &&
+    isLocalBatting &&
+    Boolean(striker?.isAI);
+
   const canBowlForAI =
     is2v2 &&
     match.phase === 'PLAYING' &&
@@ -114,9 +127,24 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
   const canControlTurn = !is2v2
     ? true
     : isLocalBatting
-      ? striker?.id === myId
+      ? striker?.id === myId ||
+        (Boolean(striker?.isAI) && Boolean(match.batForAITakeover))
       : activeBowler?.id === myId ||
         (Boolean(activeBowler?.isAI) && Boolean(match.bowlForAITakeover));
+
+  const myTeamActivePlayer = is2v2
+    ? isLocalBatting
+      ? striker
+      : activeBowler
+    : undefined;
+  const isMyTeamAIActive = Boolean(myTeamActivePlayer?.isAI);
+  const isTakeoverActive = isLocalBatting
+    ? Boolean(striker?.isAI && match.batForAITakeover)
+    : Boolean(activeBowler?.isAI && match.bowlForAITakeover);
+  const isPartnerTurn =
+    is2v2 &&
+    match.phase === 'PLAYING' &&
+    Boolean(myTeamActivePlayer && !myTeamActivePlayer.isAI && myTeamActivePlayer.id !== myId);
 
   let roleBadgeText = '';
   let roleBadgeClass = 'bg-slate-800/80 border-white/15 text-slate-300';
@@ -125,6 +153,12 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
       if (striker?.id === myId) {
         roleBadgeText = 'YOUR TURN TO BAT 🏏';
         roleBadgeClass = 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200';
+      } else if (striker?.isAI && match.batForAITakeover) {
+        roleBadgeText = 'BATTING FOR AI 🏏';
+        roleBadgeClass = 'bg-amber-500/25 border-amber-400/60 text-amber-100';
+      } else if (striker?.isAI) {
+        roleBadgeText = 'AI BATTING — PLAY FOR AI';
+        roleBadgeClass = 'bg-indigo-500/20 border-indigo-400/45 text-indigo-200';
       } else {
         roleBadgeText = 'NON-STRIKER (WAITING)';
         roleBadgeClass = 'bg-amber-500/15 border-amber-400/40 text-amber-200';
@@ -136,7 +170,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
       roleBadgeText = 'BOWLING FOR AI ⚾';
       roleBadgeClass = 'bg-amber-500/25 border-amber-400/60 text-amber-100';
     } else if (activeBowler?.isAI) {
-      roleBadgeText = 'AI BOWLING OVER — TAP TO BOWL';
+      roleBadgeText = 'AI BOWLING — PLAY FOR AI';
       roleBadgeClass = 'bg-indigo-500/20 border-indigo-400/45 text-indigo-200';
     } else {
       roleBadgeText = 'FIELDING / WATCHING';
@@ -526,6 +560,24 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
               </div>
             ) : (
               <>
+                {is2v2 && myTeamActivePlayer && (
+                  <TeamTurnBanner
+                    roleLabel={isLocalBatting ? 'Batting' : 'Bowling'}
+                    activePlayerName={myTeamActivePlayer.name}
+                    isMyTurn={canControlTurn && !isTakeoverActive}
+                    isPartnerTurn={isPartnerTurn}
+                    isAITeammateTurn={isMyTeamAIActive && !isTakeoverActive}
+                    isTakeoverActive={isTakeoverActive}
+                    onAskForTurn={onAskForTurn}
+                    onPlayAITurn={
+                      isLocalBatting
+                        ? () => onToggleBatForAI?.(true)
+                        : () => onToggleBowlForAI?.(true)
+                    }
+                    askPending={askPending}
+                  />
+                )}
+
                 {/* Top Status / Outcome Banner */}
                 <div className="flex items-center justify-center min-h-[30px] shrink-0">
                   {isShaking ? (
@@ -542,12 +594,16 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
                     <span className="text-xs font-medium text-slate-400 text-center">
                       {!canControlTurn && is2v2
                         ? isLocalBatting
-                          ? `At the crease: ${striker?.name || 'Teammate'} (${
-                              localLocked ? 'Locked!' : 'picking...'
-                            })`
-                          : `${activeBowler?.name || 'AI'} bowling... ${
-                              activeBowler?.isAI ? 'Tap Bowl for AI to take over' : ''
-                            }`
+                          ? striker?.isAI
+                            ? `${striker.name} batting... Tap Play AI's Turn or Bat for AI`
+                            : `At the crease: ${striker?.name || 'Teammate'} (${
+                                localLocked ? 'Locked!' : 'picking...'
+                              })`
+                          : activeBowler?.isAI
+                            ? `${activeBowler.name} bowling... Tap Play AI's Turn or Bowl for AI`
+                            : `${activeBowler?.name || 'Teammate'} bowling (${
+                                localLocked ? 'Locked!' : 'picking...'
+                              })`
                         : localLocked
                           ? canControlTurn && localPick !== null
                             ? `Locked ${localPick}! Waiting for ${opponentName}...`
@@ -776,7 +832,26 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
             aria-label="Select runs 0 to 6"
             className="rounded-2xl bg-slate-900/75 backdrop-blur-xl border border-white/10 p-2 flex flex-col gap-1.5 shrink-0"
           >
-            {/* Glowing Bowl for AI Takeover Button when AI Teammate is Bowling */}
+            {/* Glowing Bat for AI / Bowl for AI Takeover Button when AI Teammate is Active */}
+            {canBatForAI && onToggleBatForAI && (
+              <button
+                type="button"
+                disabled={localLocked || isShaking}
+                onClick={() => onToggleBatForAI(!match.batForAITakeover)}
+                className={`min-h-[38px] w-full px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                  match.batForAITakeover
+                    ? 'bg-cyan-500/25 border-cyan-400 text-cyan-100 shadow-[0_0_18px_rgba(6,182,212,0.35)]'
+                    : 'bg-gradient-to-r from-cyan-500/25 to-amber-500/25 hover:from-cyan-500/35 hover:to-amber-500/35 border-cyan-400/60 text-cyan-100 shadow-[0_0_20px_rgba(6,182,212,0.28)] animate-pulse'
+                }`}
+              >
+                <span>
+                  {match.batForAITakeover
+                    ? 'Batting for AI Active (0–6 Unlocked) — Tap to Hand Back'
+                    : `🏏 Bat for AI (${striker?.name}) — Tap to Unlock 0–6`}
+                </span>
+              </button>
+            )}
+
             {canBowlForAI && onToggleBowlForAI && (
               <button
                 type="button"
