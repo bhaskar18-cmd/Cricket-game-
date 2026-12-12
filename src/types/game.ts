@@ -1,4 +1,4 @@
-export type ActiveGame = 'cricket' | 'soccer' | 'dots' | 'bricks' | 'ludo';
+export type ActiveGame = 'cricket' | 'soccer' | 'dots' | 'bricks' | 'ludo' | 'sniper3d';
 export type HandNumber = 0 | 1 | 2 | 3 | 4 | 5 | 6;
 export type MatchFormat = 'unlimited' | 'limited';
 export type WicketOption = 1 | 3 | 5 | 7;
@@ -382,6 +382,74 @@ export interface LudoMatchState {
   rematchReadyIds: string[];
 }
 
+// Wall Sniper 3D Types (1v1 & 2v2 Host-Authoritative 3D Arena)
+export type Sniper3DUnitId = 'A1' | 'B1' | 'A2' | 'B2';
+export type Sniper3DPhase = 'REPOSITION' | 'AIM_SHOOT' | 'BULLET_FLIGHT' | 'MATCH_OVER';
+
+export interface Sniper3DSoldierState {
+  id: Sniper3DUnitId;
+  playerId: string;
+  label: string;
+  shortTag: string;
+  team: TeamId;
+  slotIndex: 0 | 1;
+  isAI: boolean;
+  hp: number;
+  maxHp: number;
+  x: number;
+  z: number;
+  targetX: number;
+  targetZ: number;
+  yaw: number;
+  shotsFired: number;
+  hits: number;
+  bricksDestroyed: number;
+  eliminations: number;
+}
+
+export interface Sniper3DShotEvent {
+  seq: number;
+  shooterId: Sniper3DUnitId;
+  targetTeam: TeamId;
+  startPos: { x: number; y: number; z: number };
+  endPos: { x: number; y: number; z: number };
+  duration: number;
+  hitBrickId: string | null;
+  hitBrickCol: number | null;
+  hitSoldierId: Sniper3DUnitId | null;
+  hitSoldierNewHp: number | null;
+  eliminated: boolean;
+}
+
+export interface Sniper3DRadarMark {
+  col: number;
+  team: TeamId;
+  hit: boolean;
+}
+
+export interface Sniper3DMatchState {
+  mode: GameMode;
+  teamMode: GameTeamMode;
+  aiDifficulty: AIDifficulty;
+  hostName: string;
+  guestName: string;
+  phase: Sniper3DPhase;
+  soldiers: Sniper3DSoldierState[];
+  turnIndex: number;
+  repositionRemainingMs: number;
+  aiTakeoverDeadlineMs: number;
+  activeTurnOverridePlayerId: string | null;
+  aiTakeoverPlayerId: string | null;
+  bricksA: boolean[]; // length 24: index = row * 12 + col
+  bricksB: boolean[]; // length 24: index = row * 12 + col
+  radarShotMarks: Sniper3DRadarMark[];
+  lastShotEvent: Sniper3DShotEvent | null;
+  bannerText: string;
+  bannerTone: 'cyan' | 'purple' | 'orange' | 'rose';
+  winnerTeam: TeamId | null;
+  rematchReadyIds: string[];
+}
+
 export interface PeerPingResult {
   peerId: string;
   label: string;
@@ -405,6 +473,7 @@ export type PeerMessage =
       dotsTeamMode?: GameTeamMode;
       bricksTeamMode?: GameTeamMode;
       ludoMode?: LudoMode;
+      sniper3dTeamMode?: GameTeamMode;
       cricketSlots?: CricketLobbySlot[];
       format: MatchFormat;
       maxWickets: WicketOption;
@@ -434,6 +503,7 @@ export type PeerMessage =
       dotsState?: DotsMatchState | null;
       bricksState?: BricksMatchState | null;
       ludoState?: LudoMatchState | null;
+      sniper3dState?: Sniper3DMatchState | null;
     }
   | { type: 'START_TOSS' }
   | { type: 'TOSS_CALL'; call: CoinSide; playerId?: string }
@@ -461,12 +531,14 @@ export type PeerMessage =
       dotsTeamMode?: GameTeamMode;
       bricksTeamMode?: GameTeamMode;
       ludoMode?: LudoMode;
+      sniper3dTeamMode?: GameTeamMode;
       cricketSlots?: CricketLobbySlot[];
       cricketState: MatchState | null;
       soccerState: SoccerMatchState | null;
       dotsState: DotsMatchState | null;
       bricksState: BricksMatchState | null;
       ludoState: LudoMatchState | null;
+      sniper3dState?: Sniper3DMatchState | null;
     }
   // Flick Soccer P2P messages
   | {
@@ -569,7 +641,35 @@ export type PeerMessage =
   | { type: 'LUDO_ROLL_REQUEST'; playerId: string }
   | { type: 'LUDO_MOVE_REQUEST'; playerId: string; tokenIndex: number }
   | { type: 'LUDO_STATE_SYNC'; state: LudoMatchState }
-  | { type: 'LUDO_REMATCH_READY'; playerId: string };
+  | { type: 'LUDO_REMATCH_READY'; playerId: string }
+  // Wall Sniper 3D P2P messages (Host-Authoritative Star Topology + 15Hz Pos Sync)
+  | {
+      type: 'SNIPER3D_MOVE';
+      unitId: Sniper3DUnitId;
+      x: number;
+      z: number;
+      yaw: number;
+      playerId: string;
+    }
+  | {
+      type: 'SNIPER3D_POSITIONS';
+      positions: Array<{ id: Sniper3DUnitId; x: number; z: number; yaw: number }>;
+      remainingMs: number;
+    }
+  | {
+      type: 'SNIPER3D_SHOT_REQUEST';
+      unitId: Sniper3DUnitId;
+      targetPoint: { x: number; y: number; z: number };
+      playerId: string;
+    }
+  | {
+      type: 'SNIPER3D_SHOT_FIRED';
+      shotEvent: Sniper3DShotEvent;
+      nextState: Sniper3DMatchState;
+    }
+  | { type: 'SNIPER3D_STATE_SYNC'; state: Sniper3DMatchState }
+  | { type: 'SNIPER3D_SKIP_REPOSITION'; playerId: string }
+  | { type: 'SNIPER3D_REMATCH_READY'; playerId: string };
 
 export const CRICKET_QUICK_REACTIONS = [
   'Out next ball! 🎯',
@@ -609,6 +709,14 @@ export const LUDO_QUICK_REACTIONS = [
   'Captured! 😂',
   'Safe star! ⭐',
   'Nooo! 😱',
+  'GG!',
+] as const;
+
+export const SNIPER3D_QUICK_REACTIONS = [
+  'Direct hit! 💥🎯',
+  'Wall breached! 🧱',
+  'I see you! 👀',
+  'Close dodge! 🏃',
   'GG!',
 ] as const;
 

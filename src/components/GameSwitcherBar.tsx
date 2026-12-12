@@ -108,6 +108,23 @@ export const GameSwitcherBar: React.FC<GameSwitcherBarProps> = ({
         <span aria-hidden="true">🎲</span>
         <span>Ludo</span>
       </button>
+
+      <button
+        type="button"
+        role="tab"
+        aria-selected={activeGame === 'sniper3d'}
+        onClick={() => {
+          if (activeGame !== 'sniper3d') onSwitchGame('sniper3d');
+        }}
+        className={`${btnBase} ${
+          activeGame === 'sniper3d'
+            ? 'bg-purple-500/20 text-purple-200 border border-purple-400/50 shadow-[0_0_12px_rgba(168,85,247,0.25)]'
+            : 'text-slate-400 hover:text-slate-200 border border-transparent'
+        }`}
+      >
+        <span aria-hidden="true">🎯</span>
+        <span>Sniper 3D</span>
+      </button>
     </div>
   );
 };

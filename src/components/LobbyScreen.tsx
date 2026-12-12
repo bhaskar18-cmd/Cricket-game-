@@ -76,6 +76,8 @@ interface LobbyScreenProps {
   onChangeBricksTeamMode: (mode: GameTeamMode) => void;
   ludoMode: LudoMode;
   onChangeLudoMode: (mode: LudoMode) => void;
+  sniper3dTeamMode: GameTeamMode;
+  onChangeSniper3dTeamMode: (mode: GameTeamMode) => void;
   cricketSlots: CricketLobbySlot[];
   onTapCricketSlot: (team: CricketTeamId, slotIndex: 0 | 1) => void;
   pendingSwapRequest: CricketSwapRequest | null;
@@ -140,6 +142,8 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   onChangeBricksTeamMode,
   ludoMode,
   onChangeLudoMode,
+  sniper3dTeamMode,
+  onChangeSniper3dTeamMode,
   cricketSlots,
   onTapCricketSlot,
   pendingSwapRequest,
@@ -189,7 +193,9 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
           ? dotsTeamMode === '2v2'
           : activeGame === 'bricks'
             ? bricksTeamMode === '2v2'
-            : ludoMode === '2v2';
+            : activeGame === 'sniper3d'
+              ? sniper3dTeamMode === '2v2'
+              : ludoMode === '2v2';
 
   const joinProgressLabel =
     connectionStatus === 'connected'
@@ -432,6 +438,8 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
               <span className="text-base sm:text-lg" aria-hidden="true">🟦</span>
             ) : activeGame === 'bricks' ? (
               <span className="text-base sm:text-lg" aria-hidden="true">🧱</span>
+            ) : activeGame === 'sniper3d' ? (
+              <span className="text-base sm:text-lg" aria-hidden="true">🎯</span>
             ) : (
               <span className="text-base sm:text-lg" aria-hidden="true">🎲</span>
             )}
@@ -871,6 +879,15 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                         </div>
                       </div>
                     </div>
+                  ) : activeGame === 'sniper3d' ? (
+                    <div className="flex flex-col gap-3">
+                      {renderTeamModeSelector(sniper3dTeamMode, onChangeSniper3dTeamMode, 'online')}
+                      {sniper3dTeamMode === '2v2' && renderCricketTeamSlots(true)}
+                      <div className="rounded-xl bg-slate-900/75 border border-purple-400/25 p-3 text-xs text-slate-300 flex items-center justify-between gap-2">
+                        <span>3D Tactical Cover Shooter · 2 HP</span>
+                        <span className="font-mono text-cyan-300 font-semibold">24-Brick Walls</span>
+                      </div>
+                    </div>
                   ) : (
                     <div className="flex flex-col gap-3">
                       <div>
@@ -1061,9 +1078,13 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                                   ? bricksTeamMode === '2v2'
                                     ? 'Start 2v2 Word Bricks'
                                     : 'Start Word Bricks'
-                                  : ludoMode === '2v2'
-                                    ? 'Start 2v2 Ludo'
-                                    : 'Start Ludo Match'}
+                                  : activeGame === 'sniper3d'
+                                    ? sniper3dTeamMode === '2v2'
+                                      ? 'Deploy 2v2 Sniper 3D'
+                                      : 'Deploy Sniper 3D'
+                                    : ludoMode === '2v2'
+                                      ? 'Start 2v2 Ludo'
+                                      : 'Start Ludo Match'}
                         </span>
                       </button>
                     </div>
@@ -1175,9 +1196,13 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                                   ? bricksTeamMode === '2v2'
                                     ? '2v2 Word Bricks'
                                     : 'Word Bricks Mode'
-                                  : ludoMode === '2v2'
-                                    ? '2v2 Team Ludo'
-                                    : 'Ludo Setup'}
+                                  : activeGame === 'sniper3d'
+                                    ? sniper3dTeamMode === '2v2'
+                                      ? '2v2 Wall Sniper 3D'
+                                      : '1v1 Wall Sniper 3D'
+                                    : ludoMode === '2v2'
+                                      ? '2v2 Team Ludo'
+                                      : 'Ludo Setup'}
                         </span>
                         <span className="font-semibold text-cyan-200">
                           {activeGame === 'cricket'
@@ -1192,9 +1217,11 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                                 ? `${dotsTeamMode === '2v2' ? '2v2 · ' : ''}${dotsGridSize}×${dotsGridSize} (${dotsGridSize * dotsGridSize} sq)`
                                 : activeGame === 'bricks'
                                   ? `${bricksTeamMode === '2v2' ? '2v2 · ' : ''}${bricksWordLength} Letters · ${bricksWordRule === 'dictionary' ? 'Dictionary' : 'Freestyle'}`
-                                  : ludoMode === '2v2'
-                                    ? `2v2 Teams · ${ludoTokensPerPlayer} Tokens`
-                                    : `${ludoPlayerCount} Players · ${ludoTokensPerPlayer} Tokens`}
+                                  : activeGame === 'sniper3d'
+                                    ? `${sniper3dTeamMode.toUpperCase()} · 2 HP · Destructible Walls`
+                                    : ludoMode === '2v2'
+                                      ? `2v2 Teams · ${ludoTokensPerPlayer} Tokens`
+                                      : `${ludoPlayerCount} Players · ${ludoTokensPerPlayer} Tokens`}
                         </span>
                       </div>
                       {isCurrentGame2v2 && renderCricketTeamSlots(true)}
@@ -1507,6 +1534,16 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                     </div>
                   </div>
                 </div>
+              ) : activeGame === 'sniper3d' ? (
+                <div className="flex flex-col gap-3">
+                  {renderTeamModeSelector(sniper3dTeamMode, onChangeSniper3dTeamMode, 'solo')}
+                  <div className="rounded-xl bg-slate-950/70 border border-purple-400/25 p-3 text-xs text-slate-300 space-y-1">
+                    <p className="font-semibold text-cyan-300">3D Tactical Cover Shooter</p>
+                    <p className="text-slate-400">
+                      5s Move &amp; Hide behind 24 destructible bricks, then sniper aim &amp; breach through blasted wall gaps (2 HP).
+                    </p>
+                  </div>
+                </div>
               ) : (
                 <div className="flex flex-col gap-3">
                   <div>
@@ -1623,9 +1660,13 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                         ? bricksTeamMode === '2v2'
                           ? 'Play Solo 2v2 Bricks'
                           : 'Play Word Bricks AI'
-                        : ludoMode === '2v2'
-                          ? 'Play Solo 2v2 Ludo'
-                          : 'Play Solo Ludo'}
+                        : activeGame === 'sniper3d'
+                          ? sniper3dTeamMode === '2v2'
+                            ? 'Deploy Solo 2v2 Sniper 3D'
+                            : 'Deploy Sniper 3D AI'
+                          : ludoMode === '2v2'
+                            ? 'Play Solo 2v2 Ludo'
+                            : 'Play Solo Ludo'}
               </span>
             </button>
           </section>
@@ -1651,7 +1692,9 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                       ? 'Dots & Boxes Rules'
                       : activeGame === 'bricks'
                         ? 'Word Bricks Rules'
-                        : 'Ludo Rules (2–4 Players)'}
+                        : activeGame === 'sniper3d'
+                          ? 'Wall Sniper 3D Rules'
+                          : 'Ludo Rules (2–4 Players)'}
               </h3>
               <button
                 type="button"
@@ -1726,6 +1769,21 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                 </p>
                 <p>
                   <strong className="text-emerald-400">4. 1-Time Clutch Guess:</strong> In 6, 7, and 8-letter matches, when only 2 letters remain hidden, unlock a single full-word guess to win instantly!
+                </p>
+              </div>
+            ) : activeGame === 'sniper3d' ? (
+              <div className="flex flex-col gap-3 text-sm text-slate-300 leading-relaxed">
+                <p>
+                  <strong className="text-cyan-300">1. 5s Move &amp; Hide:</strong> Use the left joystick or WASD to reposition behind intact brick cover while dragging the right screen to look left and right (±55°).
+                </p>
+                <p>
+                  <strong className="text-purple-300">2. Line-of-Sight Fog of War:</strong> Enemies hidden behind intact bricks are invisible to both your 3D camera and radar. Blast brick gaps open to spot and snipe them!
+                </p>
+                <p>
+                  <strong className="text-rose-300">3. Sniper Aim &amp; Fire:</strong> Drag or tap on the opposing brick wall to steer your 3D laser sight, then hit <span className="font-mono text-white">FIRE</span>. Each sniper has <span className="font-mono text-cyan-300">2 HP</span>.
+                </p>
+                <p>
+                  <strong className="text-emerald-400">4. 2v2 Team Play:</strong> Rotate shots across Team A &amp; Team B, ask your partner for turns, or take over AI partner shots within 2 seconds!
                 </p>
               </div>
             ) : (

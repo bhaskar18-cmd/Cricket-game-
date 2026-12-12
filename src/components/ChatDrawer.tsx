@@ -8,6 +8,7 @@ import {
   DOTS_QUICK_REACTIONS,
   LUDO_QUICK_REACTIONS,
   PlayerSide,
+  SNIPER3D_QUICK_REACTIONS,
   SOCCER_QUICK_REACTIONS,
 } from '../types/game';
 import { LUDO_COLOR_META } from '../utils/ludoEngine';
@@ -42,7 +43,9 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
           ? BRICKS_QUICK_REACTIONS
           : activeGame === 'ludo'
             ? LUDO_QUICK_REACTIONS
-            : CRICKET_QUICK_REACTIONS;
+            : activeGame === 'sniper3d'
+              ? SNIPER3D_QUICK_REACTIONS
+              : CRICKET_QUICK_REACTIONS;
 
   useEffect(() => {
     if (open) {
