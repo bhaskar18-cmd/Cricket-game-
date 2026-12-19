@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -14,7 +14,6 @@ import {
   WifiOff,
 } from 'lucide-react';
 import {
-  ActiveGame,
   ChatMessage,
   ConnectionStatus,
   HandNumber,
@@ -22,14 +21,22 @@ import {
   PlayerSide,
   QUICK_REACTIONS,
 } from '../types/game';
+import type {
+  StadiumAnimStage,
+  StadiumBallEvent,
+  StadiumMatchState,
+  StadiumSide,
+} from '../types/stadiumTest';
 import {
   formatOvers,
   getCricketSideLabel,
   getEffectiveLimits,
   getLocalCricketSide,
 } from '../utils/gameEngine';
-import { GameSwitcherBar } from './GameSwitcherBar';
+import { stadiumSound } from '../utils/stadiumSound';
 import { HandIcon } from './HandIcon';
+import { LeaveLobbyModal } from './LeaveLobbyModal';
+import { StadiumCanvas } from './StadiumCanvas';
 import { TeamTurnBanner } from './TeamTurnBanner';
 
 interface MatchArenaProps {
@@ -43,13 +50,13 @@ interface MatchArenaProps {
   onToggleMute: () => void;
   onReconnect: () => void;
   onExit: () => void;
-  onSwitchGame: (game: ActiveGame) => void;
   onPickNumber: (num: HandNumber) => void;
   onToggleBatForAI?: (enabled: boolean) => void;
   onToggleBowlForAI?: (enabled: boolean) => void;
   onAskForTurn?: () => void;
   askPending?: boolean;
   onStartNextInnings: () => void;
+  onAnimatingChange?: (animating: boolean) => void;
   // Chat props (online)
   messages: ChatMessage[];
   unreadCount: number;
@@ -60,6 +67,11 @@ interface MatchArenaProps {
 
 const PAD_ROW_1: HandNumber[] = [1, 2, 3, 4];
 const PAD_ROW_2: HandNumber[] = [5, 6];
+
+function shortCanvasLabel(name: string, fallback: string): string {
+  const clean = (name || fallback).trim();
+  return clean.length > 10 ? `${clean.slice(0, 9)}…` : clean;
+}
 
 export const MatchArena: React.FC<MatchArenaProps> = ({
   match,
@@ -72,13 +84,13 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
   onToggleMute,
   onReconnect,
   onExit,
-  onSwitchGame,
   onPickNumber,
   onToggleBatForAI,
   onToggleBowlForAI,
   onAskForTurn,
   askPending = false,
   onStartNextInnings,
+  onAnimatingChange,
   messages,
   unreadCount,
   floatingBubble,
@@ -86,8 +98,21 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
   onOpenChatDrawer,
 }) => {
   const [chatDraft, setChatDraft] = useState('');
+  const [showLeaveConfirm, setShowLeaveConfirm] = useState(false);
+  const [animStage, setAnimStage] = useState<StadiumAnimStage>('IDLE');
+  const [activeBallEvent, setActiveBallEvent] = useState<StadiumBallEvent | null>(null);
   const ballStripRef = useRef<HTMLDivElement | null>(null);
   const desktopChatEndRef = useRef<HTMLDivElement | null>(null);
+  const lastBallSeqRef = useRef<number>(
+    match.reveal?.stage === 'REVEALED'
+      ? (match.reveal.ballSeq ?? match.ballSeq ?? match.reveal.ballNumber)
+      : 0
+  );
+  const preBallNamesRef = useRef({
+    striker: 'Striker',
+    nonStriker: 'Partner',
+    bowler: 'Bowler',
+  });
 
   const isOnline = match.mode === 'online';
   const is2v2 = match.teamMode === '2v2' && Boolean(match.teamPlayers);
@@ -192,6 +217,217 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
     desktopChatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length]);
 
+  useEffect(() => {
+    stadiumSound.setMuted(muted);
+  }, [muted]);
+
+  const currentStrikerLabel = shortCanvasLabel(
+    is2v2
+      ? striker?.name || 'Striker'
+      : match.battingSide === 'host'
+        ? match.hostName
+        : match.guestName,
+    'Batter'
+  );
+  const currentNonStrikerLabel = shortCanvasLabel(
+    is2v2 ? nonStriker?.name || 'Partner' : 'Partner',
+    'Partner'
+  );
+  const currentBowlerLabel = shortCanvasLabel(
+    is2v2
+      ? activeBowler?.name || 'Bowler'
+      : match.battingSide === 'host'
+        ? match.guestName
+        : match.hostName,
+    'Bowler'
+  );
+
+  const isAnimating = animStage !== 'IDLE';
+
+  useEffect(() => {
+    onAnimatingChange?.(isAnimating);
+  }, [isAnimating, onAnimatingChange]);
+
+  useEffect(() => {
+    return () => {
+      onAnimatingChange?.(false);
+    };
+  }, [onAnimatingChange]);
+
+  // Snapshot pre-ball crease labels while picking / shaking, and launch 2D stadium event when REVEALED
+  useEffect(() => {
+    const rev = match.reveal;
+    if (
+      match.ballLog.length === 0 &&
+      match.ballsInInnings === 0 &&
+      match.innings === 1 &&
+      !match.isSuperOver &&
+      (!rev || rev.stage !== 'REVEALED')
+    ) {
+      lastBallSeqRef.current = 0;
+    }
+
+    if (match.phase !== 'PLAYING') {
+      setActiveBallEvent(null);
+      setAnimStage('IDLE');
+      return;
+    }
+    if (!rev || rev.stage !== 'REVEALED') {
+      preBallNamesRef.current = {
+        striker: currentStrikerLabel,
+        nonStriker: currentNonStrikerLabel,
+        bowler: currentBowlerLabel,
+      };
+      return;
+    }
+
+    const seq = rev.ballSeq ?? match.ballSeq ?? rev.ballNumber;
+    if (seq > lastBallSeqRef.current) {
+      lastBallSeqRef.current = seq;
+      const batterPick = rev.batterSide === 'host' ? rev.hostPick : rev.guestPick;
+      const bowlerPick = rev.batterSide === 'host' ? rev.guestPick : rev.hostPick;
+      const isZeroSteal = !rev.isWicket && batterPick === 0;
+      const shotSpread = ((seq * 7 + rev.runsScored * 3) % 10) * 0.25;
+      const shotAngleRad = -2.65 + shotSpread;
+
+      setActiveBallEvent({
+        seq,
+        batterPick,
+        bowlerPick,
+        runs: rev.runsScored,
+        isWicket: rev.isWicket,
+        isZeroSteal,
+        strikerName: currentStrikerLabel,
+        nonStrikerName: currentNonStrikerLabel,
+        bowlerName: currentBowlerLabel,
+        shotAngleRad,
+        runCrossings:
+          !rev.isWicket && [1, 2, 3, 5].includes(rev.runsScored)
+            ? rev.runsScored
+            : 0,
+        strikerStartsAtBottom: true,
+        strikerSwapsEnd: !rev.isWicket && rev.runsScored % 2 === 1,
+        overEnded: match.ballsInInnings > 0 && match.ballsInInnings % 6 === 0,
+        wicketSwapped: rev.isWicket,
+        preStrikerName: preBallNamesRef.current.striker,
+        preNonStrikerName: preBallNamesRef.current.nonStriker,
+        preBowlerName: preBallNamesRef.current.bowler,
+      });
+      setAnimStage('OUTCOME_ANIM');
+    }
+  }, [
+    match.phase,
+    match.reveal,
+    match.ballSeq,
+    match.ballLog.length,
+    match.ballsInInnings,
+    match.innings,
+    match.isSuperOver,
+    currentStrikerLabel,
+    currentNonStrikerLabel,
+    currentBowlerLabel,
+  ]);
+
+  const stadiumMatch: StadiumMatchState = useMemo(() => {
+    const batTeam: StadiumSide = match.battingSide === 'host' ? 'A' : 'B';
+    const bowlTeam: StadiumSide = batTeam === 'A' ? 'B' : 'A';
+    return {
+      config: {
+        mode: is2v2 ? '2v2' : '1v1',
+        overs: match.format === 'limited' ? match.maxOvers : 'unlimited',
+        wickets: match.maxWickets,
+        difficulty: match.aiDifficulty,
+        playerName: match.hostName,
+      },
+      phase:
+        match.phase === 'INNINGS_BREAK'
+          ? 'INNINGS_BREAK'
+          : match.phase === 'MATCH_OVER'
+            ? 'MATCH_OVER'
+            : 'PLAYING',
+      toss: {
+        stage: 'CHOOSE_ACTION',
+        playerCall: null,
+        coinResult: null,
+        winner: 'A',
+        firstBatter: batTeam,
+      },
+      innings: match.innings,
+      isSuperOver: match.isSuperOver,
+      battingSide: batTeam,
+      players: [
+        {
+          id: 'striker',
+          name: currentStrikerLabel,
+          shortLabel: currentStrikerLabel,
+          team: batTeam,
+          isAI: false,
+          runs: striker?.runs ?? match.score,
+          balls: striker?.balls ?? match.ballsInInnings,
+          fours: striker?.fours ?? 0,
+          sixes: striker?.sixes ?? 0,
+          outs: striker?.outs ?? 0,
+        },
+        {
+          id: 'nonStriker',
+          name: currentNonStrikerLabel,
+          shortLabel: currentNonStrikerLabel,
+          team: batTeam,
+          isAI: true,
+          runs: nonStriker?.runs ?? 0,
+          balls: nonStriker?.balls ?? 0,
+          fours: nonStriker?.fours ?? 0,
+          sixes: nonStriker?.sixes ?? 0,
+          outs: nonStriker?.outs ?? 0,
+        },
+        {
+          id: 'bowler',
+          name: currentBowlerLabel,
+          shortLabel: currentBowlerLabel,
+          team: bowlTeam,
+          isAI: true,
+          runs: 0,
+          balls: 0,
+          fours: 0,
+          sixes: 0,
+          outs: 0,
+        },
+      ],
+      strikerId: 'striker',
+      nonStrikerId: 'nonStriker',
+      activeBowlerId: 'bowler',
+      strikerAtBottom: true,
+      score: match.score,
+      wickets: match.wickets,
+      ballsInInnings: match.ballsInInnings,
+      target: match.target,
+      innings1: null,
+      innings2: null,
+      superOver1: null,
+      superOver2: null,
+      ballLog: [],
+      lastBallEvent: activeBallEvent,
+      winner:
+        match.winnerSide === 'host'
+          ? 'A'
+          : match.winnerSide === 'guest'
+            ? 'B'
+            : match.winnerSide === 'TIE'
+              ? 'TIE'
+              : null,
+      winMarginText: match.winMarginText,
+    };
+  }, [
+    match,
+    is2v2,
+    striker,
+    nonStriker,
+    currentStrikerLabel,
+    currentNonStrikerLabel,
+    currentBowlerLabel,
+    activeBallEvent,
+  ]);
+
   const reveal = match.reveal;
   const isShaking = reveal?.stage === 'SHAKING';
   const isRevealed = reveal?.stage === 'REVEALED';
@@ -219,7 +455,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
     maxBalls !== null ? Math.max(0, maxBalls - match.ballsInInnings) : null;
 
   const padDisabled =
-    match.phase !== 'PLAYING' || !canControlTurn || localLocked || isShaking;
+    match.phase !== 'PLAYING' || !canControlTurn || localLocked || isShaking || isAnimating;
 
   const handleChatSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -267,18 +503,20 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
         <div className="absolute bottom-0 right-1/4 w-72 h-72 rounded-full bg-emerald-500/10 blur-[100px]" />
       </div>
 
-      {/* 1. Compact Top Header Bar with Game Switcher */}
+      {/* 1. Compact Top Header Bar */}
       <header className="relative z-10 h-12 px-2.5 sm:px-6 max-w-6xl w-full mx-auto flex items-center justify-between gap-2 border-b border-white/8 shrink-0">
         <button
           type="button"
-          onClick={onExit}
-          className="min-h-[40px] px-2 sm:px-2.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/8 flex items-center gap-1 text-xs sm:text-sm font-medium cursor-pointer shrink-0"
+          onClick={() => setShowLeaveConfirm(true)}
+          className="min-h-[40px] px-2.5 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-white/10 text-slate-200 hover:text-white flex items-center gap-1.5 text-xs sm:text-sm font-semibold cursor-pointer shrink-0"
         >
           <ArrowLeft className="w-4 h-4" />
-          <span className="hidden sm:inline">Exit</span>
+          <span>Leave to Lobby</span>
         </button>
 
-        <GameSwitcherBar activeGame="cricket" onSwitchGame={onSwitchGame} compact />
+        <div className="px-3 py-1 rounded-xl bg-slate-900/90 border border-cyan-500/30 text-xs sm:text-sm font-display font-bold text-cyan-200 tracking-wide truncate">
+          🏏 Hand Cricket Pro
+        </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
           {isOnline ? (
@@ -578,173 +816,125 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
                   />
                 )}
 
-                {/* Top Status / Outcome Banner */}
-                <div className="flex items-center justify-center min-h-[30px] shrink-0">
-                  {isShaking ? (
-                    <span className="px-3.5 py-1 rounded-xl bg-cyan-500/20 border border-cyan-400/50 text-xs font-bold text-cyan-200 tracking-wide">
-                      Revealing Hands...
-                    </span>
-                  ) : isRevealed && outcomeTitle ? (
-                    <span
-                      className={`px-3.5 py-1 rounded-xl border text-xs sm:text-sm font-extrabold tracking-wide animate-hand-reveal ${outcomeClass}`}
-                    >
-                      {outcomeTitle}
-                    </span>
-                  ) : (
-                    <span className="text-xs font-medium text-slate-400 text-center">
-                      {!canControlTurn && is2v2
-                        ? isLocalBatting
-                          ? striker?.isAI
-                            ? `${striker.name} batting... Tap Play AI's Turn or Bat for AI`
-                            : `At the crease: ${striker?.name || 'Teammate'} (${
-                                localLocked ? 'Locked!' : 'picking...'
-                              })`
-                          : activeBowler?.isAI
-                            ? `${activeBowler.name} bowling... Tap Play AI's Turn or Bowl for AI`
-                            : `${activeBowler?.name || 'Teammate'} bowling (${
-                                localLocked ? 'Locked!' : 'picking...'
-                              })`
-                        : localLocked
-                          ? canControlTurn && localPick !== null
-                            ? `Locked ${localPick}! Waiting for ${opponentName}...`
-                            : `Locked! Waiting for ${opponentName}...`
-                          : `Tap 0–6 below to ${isLocalBatting ? 'score runs' : 'bowl a delivery'}`}
-                    </span>
-                  )}
-                </div>
-
-                {/* Dual Hand Cards */}
-                <div className="flex-1 min-h-0 grid grid-cols-2 gap-3 items-center py-1">
-                  {/* Local Team / Player Hand */}
-                  <div className="h-full max-h-[195px] rounded-2xl bg-slate-950/65 border border-cyan-500/25 p-2.5 sm:p-4 flex flex-col items-center justify-between relative">
-                    <div className="w-full flex items-center justify-between gap-1">
-                      <span className="text-xs font-bold text-cyan-200 truncate">
+                {/* Compact Hand Pick Strip + Outcome Callout above Live Stadium */}
+                <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 shrink-0 py-1">
+                  {/* Local Hand Badge */}
+                  <div className="rounded-xl bg-slate-950/75 border border-cyan-500/30 px-2.5 py-1.5 flex items-center justify-between gap-2 min-w-0">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <div className={isShaking ? 'animate-hand-shake text-cyan-300' : 'text-cyan-300'}>
+                        <HandIcon
+                          value={
+                            isShaking
+                              ? 0
+                              : isRevealed
+                                ? localRevealedHand
+                                : localLocked && localPick !== null && canControlTurn
+                                  ? localPick
+                                  : 0
+                          }
+                          className="w-6 h-6 shrink-0"
+                        />
+                      </div>
+                      <span className="text-[11px] font-bold text-cyan-200 truncate">
                         {is2v2
-                          ? `${isLocalBatting ? striker?.name || localName : activeBowler?.name || localName} (${
-                              isLocalBatting ? 'BAT' : 'BOWL'
-                            })`
-                          : `You (${isLocalBatting ? 'BAT' : 'BOWL'})`}
-                      </span>
-                      {localLocked && !isShaking && (
-                        <Lock className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                      )}
-                    </div>
-
-                    <div className="flex-1 flex items-center justify-center min-h-0">
-                      {isShaking ? (
-                        <div className="animate-hand-shake text-cyan-300">
-                          <HandIcon value={0} className="w-16 h-16 sm:w-22 sm:h-22" />
-                        </div>
-                      ) : isRevealed ? (
-                        <div className="animate-hand-reveal flex flex-col items-center text-cyan-300">
-                          <HandIcon
-                            value={localRevealedHand}
-                            className="w-16 h-16 sm:w-22 sm:h-22"
-                          />
-                        </div>
-                      ) : localLocked && localPick !== null && canControlTurn ? (
-                        <div className="flex flex-col items-center text-cyan-300">
-                          <HandIcon value={localPick} className="w-16 h-16 sm:w-22 sm:h-22" />
-                        </div>
-                      ) : localLocked ? (
-                        <div className="flex flex-col items-center gap-1 text-cyan-300">
-                          <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-cyan-500/15 border border-cyan-400/40 flex items-center justify-center">
-                            <Lock className="w-7 h-7" />
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="text-slate-600 flex flex-col items-center">
-                          <HandIcon value={0} className="w-14 h-14 sm:w-20 sm:h-20 opacity-45" />
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="text-center">
-                      <span className="font-mono text-sm sm:text-base font-extrabold tabular-nums text-white">
-                        {isShaking
-                          ? '...'
-                          : isRevealed
-                            ? localRevealedHand
-                            : localLocked && localPick !== null && canControlTurn
-                              ? `Locked: ${localPick}`
-                              : localLocked
-                                ? 'Locked!'
-                                : canControlTurn
-                                  ? 'Ready'
-                                  : is2v2 && !isLocalBatting && activeBowler?.isAI
-                                    ? 'AI Auto...'
-                                    : 'Watching'}
+                          ? isLocalBatting
+                            ? striker?.name || localName
+                            : activeBowler?.name || localName
+                          : 'You'}{' '}
+                        <span className="text-slate-400 font-normal">
+                          ({isLocalBatting ? 'BAT' : 'BOWL'})
+                        </span>
                       </span>
                     </div>
+                    <span className="font-mono text-xs font-extrabold tabular-nums text-white shrink-0">
+                      {isShaking
+                        ? '...'
+                        : isRevealed
+                          ? localRevealedHand
+                          : localLocked && localPick !== null && canControlTurn
+                            ? localPick
+                            : localLocked ? (
+                                <Lock className="w-3.5 h-3.5 text-cyan-400" />
+                              ) : (
+                                'Ready'
+                              )}
+                    </span>
                   </div>
 
-                  {/* Opponent Hand */}
-                  <div className="h-full max-h-[195px] rounded-2xl bg-slate-950/65 border border-emerald-500/25 p-2.5 sm:p-4 flex flex-col items-center justify-between relative">
-                    {/* Floating Reaction Toast near Opponent Avatar */}
+                  {/* Center Outcome / Prompt Pill */}
+                  <div className="flex items-center justify-center shrink-0">
+                    {isShaking ? (
+                      <span className="px-2.5 py-1 rounded-xl bg-cyan-500/20 border border-cyan-400/50 text-[11px] font-bold text-cyan-200 whitespace-nowrap">
+                        Revealing...
+                      </span>
+                    ) : isRevealed && outcomeTitle ? (
+                      <span
+                        className={`px-2.5 py-1 rounded-xl border text-[11px] sm:text-xs font-extrabold tracking-wide whitespace-nowrap animate-hand-reveal ${outcomeClass}`}
+                      >
+                        {outcomeTitle}
+                      </span>
+                    ) : (
+                      <span className="px-2 py-0.5 rounded-lg bg-slate-800/80 border border-white/10 text-[10px] font-semibold text-slate-300 whitespace-nowrap">
+                        {localLocked ? 'Locked' : 'Pick 0–6'}
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Opponent Hand Badge */}
+                  <div className="relative rounded-xl bg-slate-950/75 border border-emerald-500/30 px-2.5 py-1.5 flex items-center justify-between gap-2 min-w-0">
                     {floatingBubble && (
                       <div
                         key={floatingBubble.id}
-                        className="absolute -top-2 right-2 z-20 max-w-[165px] px-3 py-1.5 rounded-xl bg-slate-800/95 border border-cyan-400/50 text-xs font-semibold text-white shadow-lg truncate animate-float-bubble pointer-events-none"
+                        className="absolute -top-7 right-1 z-20 max-w-[160px] px-2.5 py-1 rounded-xl bg-slate-800/95 border border-cyan-400/50 text-[11px] font-semibold text-white shadow-lg truncate animate-float-bubble pointer-events-none"
                       >
                         {floatingBubble.text}
                       </div>
                     )}
-
-                    <div className="w-full flex items-center justify-between gap-1">
-                      <span className="text-xs font-bold text-emerald-200 truncate">
+                    <span className="font-mono text-xs font-extrabold tabular-nums text-white shrink-0">
+                      {isShaking
+                        ? '...'
+                        : isRevealed
+                          ? opponentRevealedHand
+                          : opponentLocked ? (
+                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                            ) : (
+                              '...'
+                            )}
+                    </span>
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="text-[11px] font-bold text-emerald-200 truncate">
                         {is2v2
-                          ? `${isLocalBatting ? activeBowler?.name || opponentName : striker?.name || opponentName} (${
-                              isLocalBatting ? 'BOWL' : 'BAT'
-                            })`
-                          : `${opponentName} (${isLocalBatting ? 'BOWL' : 'BAT'})`}
+                          ? isLocalBatting
+                            ? activeBowler?.name || opponentName
+                            : striker?.name || opponentName
+                          : opponentName}{' '}
+                        <span className="text-slate-400 font-normal">
+                          ({isLocalBatting ? 'BOWL' : 'BAT'})
+                        </span>
                       </span>
-                      {opponentLocked && !isShaking && (
-                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                      )}
-                    </div>
-
-                    <div className="flex-1 flex items-center justify-center min-h-0">
-                      {isShaking ? (
-                        <div className="animate-hand-shake text-emerald-300">
-                          <HandIcon value={0} mirrored className="w-16 h-16 sm:w-22 sm:h-22" />
-                        </div>
-                      ) : isRevealed ? (
-                        <div className="animate-hand-reveal text-emerald-300">
-                          <HandIcon
-                            value={opponentRevealedHand}
-                            mirrored
-                            className="w-16 h-16 sm:w-22 sm:h-22"
-                          />
-                        </div>
-                      ) : opponentLocked ? (
-                        <div className="flex flex-col items-center gap-1 text-emerald-300">
-                          <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-emerald-500/15 border border-emerald-400/40 flex items-center justify-center">
-                            <Lock className="w-7 h-7" />
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="text-slate-600 flex flex-col items-center">
-                          <HandIcon
-                            value={0}
-                            mirrored
-                            className="w-14 h-14 sm:w-20 sm:h-20 opacity-45"
-                          />
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="text-center">
-                      <span className="font-mono text-sm sm:text-base font-extrabold tabular-nums text-white">
-                        {isShaking
-                          ? '...'
-                          : isRevealed
-                            ? opponentRevealedHand
-                            : opponentLocked
-                              ? 'Locked!'
-                              : 'Picking...'}
-                      </span>
+                      <div className={isShaking ? 'animate-hand-shake text-emerald-300' : 'text-emerald-300'}>
+                        <HandIcon
+                          value={
+                            isShaking ? 0 : isRevealed ? opponentRevealedHand : 0
+                          }
+                          mirrored
+                          className="w-6 h-6 shrink-0"
+                        />
+                      </div>
                     </div>
                   </div>
+                </div>
+
+                {/* Live 2D Top-Down Cricket Stadium directly above 0-6 Keypad */}
+                <div className="flex-1 min-h-0 flex flex-col">
+                  <StadiumCanvas
+                    match={stadiumMatch}
+                    animStage={animStage}
+                    onAnimationComplete={() => {
+                      setActiveBallEvent(null);
+                      setAnimStage('IDLE');
+                    }}
+                  />
                 </div>
               </>
             )}
@@ -836,7 +1026,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
             {canBatForAI && onToggleBatForAI && (
               <button
                 type="button"
-                disabled={localLocked || isShaking}
+                disabled={localLocked || isShaking || isAnimating}
                 onClick={() => onToggleBatForAI(!match.batForAITakeover)}
                 className={`min-h-[38px] w-full px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                   match.batForAITakeover
@@ -855,7 +1045,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
             {canBowlForAI && onToggleBowlForAI && (
               <button
                 type="button"
-                disabled={localLocked || isShaking}
+                disabled={localLocked || isShaking || isAnimating}
                 onClick={() => onToggleBowlForAI(!match.bowlForAITakeover)}
                 className={`min-h-[38px] w-full px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                   match.bowlForAITakeover
@@ -1069,6 +1259,16 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
           )}
         </aside>
       </main>
+
+      <LeaveLobbyModal
+        open={showLeaveConfirm}
+        gameTitle="Hand Cricket Pro"
+        onCancel={() => setShowLeaveConfirm(false)}
+        onConfirmLeave={() => {
+          setShowLeaveConfirm(false);
+          onExit();
+        }}
+      />
     </div>
   );
 };

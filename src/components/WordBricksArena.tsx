@@ -23,7 +23,6 @@ import {
   X,
 } from 'lucide-react';
 import {
-  ActiveGame,
   BRICKS_QUICK_REACTIONS,
   BricksMatchState,
   BricksSecretSetup,
@@ -43,7 +42,7 @@ import {
   getPlayerAtTurnSlot,
   hasHumanOnTeam,
 } from '../utils/teamUtils';
-import { GameSwitcherBar } from './GameSwitcherBar';
+import { LeaveLobbyModal } from './LeaveLobbyModal';
 import { TeamTurnBanner } from './TeamTurnBanner';
 
 interface WordBricksArenaProps {
@@ -58,7 +57,6 @@ interface WordBricksArenaProps {
   onToggleMute: () => void;
   onReconnect: () => void;
   onExit: () => void;
-  onSwitchGame: (game: ActiveGame) => void;
   onLockSetup: (setup: BricksSecretSetup) => void;
   onSmashBrick: (brickIndex: number, side: PlayerSide) => void;
   onGuessWord: (guess: string, side: PlayerSide) => void;
@@ -85,7 +83,6 @@ export const WordBricksArena: React.FC<WordBricksArenaProps> = ({
   onToggleMute,
   onReconnect,
   onExit,
-  onSwitchGame,
   onLockSetup,
   onSmashBrick,
   onGuessWord,
@@ -99,6 +96,7 @@ export const WordBricksArena: React.FC<WordBricksArenaProps> = ({
   onOpenChatDrawer,
 }) => {
   const [chatDraft, setChatDraft] = useState('');
+  const [showLeaveModal, setShowLeaveModal] = useState(false);
   const [boardPx, setBoardPx] = useState<number>(270);
 
   // Phase 1 (SETUP) local draft state
@@ -487,18 +485,21 @@ export const WordBricksArena: React.FC<WordBricksArenaProps> = ({
         <div className="absolute bottom-0 right-1/4 w-72 h-72 rounded-full bg-cyan-500/10 blur-[100px]" />
       </div>
 
-      {/* 1. Compact Header with 4-Game Switcher */}
+      {/* 1. Compact Header */}
       <header className="relative z-10 h-12 px-2 sm:px-6 max-w-6xl w-full mx-auto flex items-center justify-between gap-1.5 border-b border-white/8 shrink-0">
         <button
           type="button"
-          onClick={onExit}
-          className="min-h-[40px] px-1.5 sm:px-2.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/8 flex items-center gap-1 text-xs sm:text-sm font-medium cursor-pointer shrink-0"
+          onClick={() => setShowLeaveModal(true)}
+          className="min-h-[36px] px-2.5 rounded-lg bg-slate-900/80 hover:bg-slate-800 border border-white/10 text-slate-200 hover:text-white flex items-center gap-1.5 text-xs sm:text-sm font-semibold cursor-pointer shrink-0"
         >
           <ArrowLeft className="w-4 h-4" />
-          <span className="hidden sm:inline">Exit</span>
+          <span>Leave to Lobby</span>
         </button>
 
-        <GameSwitcherBar activeGame="bricks" onSwitchGame={onSwitchGame} compact />
+        <div className="px-3 py-1 rounded-lg bg-slate-900/80 border border-amber-400/35 text-xs sm:text-sm font-bold text-amber-200 flex items-center gap-1.5 shrink-0">
+          <span aria-hidden="true">🧱</span>
+          <span>Word Bricks</span>
+        </div>
 
         <div className="flex items-center gap-1 shrink-0">
           {isOnline && (
@@ -1388,41 +1389,28 @@ export const WordBricksArena: React.FC<WordBricksArenaProps> = ({
                 </span>
               </button>
 
-              <div className="grid grid-cols-4 gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => onSwitchGame('cricket')}
-                  className="min-h-[44px] px-1 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/10 text-cyan-200 font-semibold text-[11px] cursor-pointer"
-                >
-                  🏏 Cricket
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onSwitchGame('soccer')}
-                  className="min-h-[44px] px-1 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/10 text-emerald-200 font-semibold text-[11px] cursor-pointer"
-                >
-                  ⚽ Soccer
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onSwitchGame('dots')}
-                  className="min-h-[44px] px-1 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/10 text-sky-200 font-semibold text-[11px] cursor-pointer"
-                >
-                  🟦 Dots
-                </button>
-                <button
-                  type="button"
-                  onClick={onExit}
-                  className="min-h-[44px] px-1 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/10 text-slate-200 font-semibold text-[11px] flex items-center justify-center gap-1 cursor-pointer"
-                >
-                  <Home className="w-3 h-3" />
-                  <span>Lobby</span>
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={onExit}
+                className="min-h-[46px] w-full px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/10 text-slate-200 font-semibold text-xs sm:text-sm flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Home className="w-4 h-4" />
+                <span>Return to Lobby</span>
+              </button>
             </div>
           </div>
         </div>
       )}
+
+      <LeaveLobbyModal
+        open={showLeaveModal}
+        gameTitle="Word Bricks"
+        onCancel={() => setShowLeaveModal(false)}
+        onConfirmLeave={() => {
+          setShowLeaveModal(false);
+          onExit();
+        }}
+      />
     </div>
   );
 };

@@ -1,7 +1,9 @@
 import {
   AIDifficulty,
   BallLogEntry,
+  CricketFinalScorecard,
   CricketLobbySlot,
+  CricketPlayerMatchStats,
   CricketTeamId,
   CricketTeamMode,
   CricketTeamPlayer,
@@ -124,7 +126,7 @@ export function buildCricketTeamPlayers(params: {
   guestName: string;
 }): CricketTeamPlayer[] {
   if (params.mode === 'solo') {
-    return [
+      return [
       {
         id: 'host',
         name: params.hostName || 'You',
@@ -137,6 +139,9 @@ export function buildCricketTeamPlayers(params: {
         fours: 0,
         sixes: 0,
         outs: 0,
+        bowlingBalls: 0,
+        runsConceded: 0,
+        wicketsTaken: 0,
       },
       {
         id: 'ai-a2',
@@ -150,6 +155,9 @@ export function buildCricketTeamPlayers(params: {
         fours: 0,
         sixes: 0,
         outs: 0,
+        bowlingBalls: 0,
+        runsConceded: 0,
+        wicketsTaken: 0,
       },
       {
         id: 'ai-b1',
@@ -163,6 +171,9 @@ export function buildCricketTeamPlayers(params: {
         fours: 0,
         sixes: 0,
         outs: 0,
+        bowlingBalls: 0,
+        runsConceded: 0,
+        wicketsTaken: 0,
       },
       {
         id: 'ai-b2',
@@ -176,6 +187,9 @@ export function buildCricketTeamPlayers(params: {
         fours: 0,
         sixes: 0,
         outs: 0,
+        bowlingBalls: 0,
+        runsConceded: 0,
+        wicketsTaken: 0,
       },
     ];
   }
@@ -199,6 +213,9 @@ export function buildCricketTeamPlayers(params: {
         fours: 0,
         sixes: 0,
         outs: 0,
+        bowlingBalls: 0,
+        runsConceded: 0,
+        wicketsTaken: 0,
       };
     }
     const aiLabel =
@@ -217,6 +234,9 @@ export function buildCricketTeamPlayers(params: {
       fours: 0,
       sixes: 0,
       outs: 0,
+      bowlingBalls: 0,
+      runsConceded: 0,
+      wicketsTaken: 0,
     };
   });
 }
@@ -338,10 +358,31 @@ export function createInitialMatchState(params: {
     hostLocked: false,
     guestLocked: false,
     reveal: null,
+    ballSeq: 0,
+    finalScorecard: null,
     winnerSide: null,
     winMarginText: '',
     hostRematchReady: false,
     guestRematchReady: false,
+  };
+}
+
+export function startCricketMatchFromToss(
+  state: MatchState,
+  firstBatterSide: PlayerSide
+): MatchState {
+  const roles =
+    state.teamMode === '2v2' && state.teamPlayers
+      ? assign2v2InningsPlayers(state.teamPlayers, firstBatterSide)
+      : undefined;
+  return {
+    ...state,
+    phase: 'PLAYING',
+    battingSide: firstBatterSide,
+    strikerId: roles?.strikerId ?? state.strikerId,
+    nonStrikerId: roles?.nonStrikerId ?? state.nonStrikerId,
+    activeBowlerId: roles?.activeBowlerId ?? state.activeBowlerId,
+    toss: { ...state.toss, firstBatterSide },
   };
 }
 
@@ -353,6 +394,9 @@ export function createRematchState(prev: MatchState): MatchState {
     fours: 0,
     sixes: 0,
     outs: 0,
+    bowlingBalls: 0,
+    runsConceded: 0,
+    wicketsTaken: 0,
   }));
   const initialRoles =
     resetPlayers !== undefined
@@ -441,15 +485,25 @@ export function resolveBallOutcome(
 
   const updatedTeamPlayers = is2v2
     ? state.teamPlayers!.map((p) => {
-        if (p.id !== state.strikerId) return p;
-        return {
-          ...p,
-          runs: p.runs + runsScored,
-          balls: p.balls + 1,
-          fours: p.fours + (!isWicket && runsScored === 4 ? 1 : 0),
-          sixes: p.sixes + (!isWicket && runsScored === 6 ? 1 : 0),
-          outs: p.outs + (isWicket ? 1 : 0),
-        };
+        if (p.id === state.strikerId) {
+          return {
+            ...p,
+            runs: p.runs + runsScored,
+            balls: p.balls + 1,
+            fours: p.fours + (!isWicket && runsScored === 4 ? 1 : 0),
+            sixes: p.sixes + (!isWicket && runsScored === 6 ? 1 : 0),
+            outs: p.outs + (isWicket ? 1 : 0),
+          };
+        }
+        if (p.id === state.activeBowlerId) {
+          return {
+            ...p,
+            bowlingBalls: (p.bowlingBalls ?? 0) + 1,
+            runsConceded: (p.runsConceded ?? 0) + runsScored,
+            wicketsTaken: (p.wicketsTaken ?? 0) + (isWicket ? 1 : 0),
+          };
+        }
+        return p;
       })
     : undefined;
 
@@ -458,6 +512,8 @@ export function resolveBallOutcome(
     innings: state.innings,
     isSuperOver: state.isSuperOver,
     batterSide,
+    batterId: strikerPlayer?.id ?? batterSide,
+    bowlerId: bowlerPlayer?.id ?? (batterSide === 'host' ? 'guest' : 'host'),
     batterName: strikerPlayer?.name,
     bowlerName: bowlerPlayer?.name,
     batterPick,
@@ -624,7 +680,9 @@ export function resolveBallOutcome(
     }
   }
 
-  const nextState: MatchState = {
+  const nextBallSeq = (state.ballSeq ?? state.ballLog.length) + 1;
+
+  const draftState: MatchState = {
     ...state,
     phase: nextPhase,
     innings: nextInnings,
@@ -649,8 +707,10 @@ export function resolveBallOutcome(
     ballLog: nextLog,
     hostLocked: false,
     guestLocked: false,
+    ballSeq: nextBallSeq,
     reveal: {
       ballNumber: entry.id,
+      ballSeq: nextBallSeq,
       hostPick,
       guestPick,
       batterSide,
@@ -665,11 +725,90 @@ export function resolveBallOutcome(
     winMarginText,
   };
 
+  const nextState: MatchState =
+    nextPhase === 'MATCH_OVER'
+      ? {
+          ...draftState,
+          finalScorecard: buildCricketFinalScorecard(draftState),
+        }
+      : draftState;
+
   return {
     nextState,
     runsScored,
     isWicket,
     isDot,
+  };
+}
+
+export function buildCricketFinalScorecard(state: MatchState): CricketFinalScorecard {
+  const is2v2 = state.teamMode === '2v2' && Boolean(state.teamPlayers);
+  let players: CricketPlayerMatchStats[] = [];
+
+  if (is2v2 && state.teamPlayers) {
+    const sorted = [...state.teamPlayers].sort((a, b) => {
+      if (a.team !== b.team) return a.team === 'A' ? -1 : 1;
+      return a.slotIndex - b.slotIndex;
+    });
+
+    players = sorted.map((p) => ({
+      id: p.id,
+      name: p.name,
+      team: p.team,
+      slotLabel: `${p.team}${p.slotIndex + 1}`,
+      isAI: p.isAI,
+      batting: {
+        runs: p.runs,
+        balls: p.balls,
+        fours: p.fours,
+        sixes: p.sixes,
+        outs: p.outs,
+      },
+      bowling: {
+        balls: p.bowlingBalls ?? 0,
+        runsConceded: p.runsConceded ?? 0,
+        wickets: p.wicketsTaken ?? 0,
+      },
+    }));
+  } else {
+    const sides: Array<{ side: PlayerSide; team: CricketTeamId; name: string; slotLabel: string; isAI: boolean }> = [
+      { side: 'host', team: 'A', name: state.hostName, slotLabel: 'P1', isAI: false },
+      { side: 'guest', team: 'B', name: state.guestName, slotLabel: 'P2', isAI: state.mode === 'solo' },
+    ];
+
+    players = sides.map((entry) => {
+      const batBalls = state.ballLog.filter((b) => b.batterSide === entry.side);
+      const bowlBalls = state.ballLog.filter((b) => b.batterSide !== entry.side);
+      return {
+        id: entry.side,
+        name: entry.name,
+        team: entry.team,
+        slotLabel: entry.slotLabel,
+        isAI: entry.isAI,
+        batting: {
+          runs: batBalls.reduce((sum, b) => sum + b.runs, 0),
+          balls: batBalls.length,
+          fours: batBalls.filter((b) => !b.isWicket && b.runs === 4).length,
+          sixes: batBalls.filter((b) => !b.isWicket && b.runs === 6).length,
+          outs: batBalls.filter((b) => b.isWicket).length,
+        },
+        bowling: {
+          balls: bowlBalls.length,
+          runsConceded: bowlBalls.reduce((sum, b) => sum + b.runs, 0),
+          wickets: bowlBalls.filter((b) => b.isWicket).length,
+        },
+      };
+    });
+  }
+
+  return {
+    innings1: state.innings1,
+    innings2: state.innings2,
+    superOver1: state.superOver1,
+    superOver2: state.superOver2,
+    players,
+    winnerSide: state.winnerSide,
+    winMarginText: state.winMarginText,
   };
 }
 

@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Maximize2,
   MessageSquare,
+  Minimize2,
   RefreshCw,
   Volume2,
   VolumeX,
@@ -9,7 +11,6 @@ import {
   WifiOff,
 } from 'lucide-react';
 import {
-  ActiveGame,
   ChatMessage,
   ConnectionStatus,
   Sniper3DMatchState,
@@ -18,7 +19,7 @@ import {
 } from '../types/game';
 import { ProjectedHitMarker } from '../types/wallSniper3d';
 import { wallSniper3DAudio } from '../utils/wallSniper3dAudio';
-import { GameSwitcherBar } from './GameSwitcherBar';
+import { LeaveLobbyModal } from './LeaveLobbyModal';
 import {
   Sniper3DLocalHudTelemetry,
   WallSniper3DCanvas,
@@ -39,7 +40,6 @@ interface WallSniper3DArenaProps {
   onToggleMute: () => void;
   onReconnect: () => void;
   onExit: () => void;
-  onSwitchGame: (game: ActiveGame) => void;
   onLocalMove: (unitId: Sniper3DUnitId, x: number, z: number, yaw: number) => void;
   onRequestFire: (targetPoint: { x: number; y: number; z: number }) => void;
   onSkipReposition: () => void;
@@ -55,6 +55,7 @@ interface WallSniper3DArenaProps {
 const DEFAULT_TELEMETRY: Sniper3DLocalHudTelemetry = {
   playerCovered: true,
   hasAimTarget: false,
+  aimingAtEnemyWall: false,
   radar: {
     ownWallCols: new Array(12).fill(2),
     enemyWallCols: new Array(12).fill(2),
@@ -75,7 +76,6 @@ export const WallSniper3DArena: React.FC<WallSniper3DArenaProps> = ({
   onToggleMute,
   onReconnect,
   onExit,
-  onSwitchGame,
   onLocalMove,
   onRequestFire,
   onSkipReposition,
@@ -90,10 +90,88 @@ export const WallSniper3DArena: React.FC<WallSniper3DArenaProps> = ({
   const [telemetry, setTelemetry] =
     useState<Sniper3DLocalHudTelemetry>(DEFAULT_TELEMETRY);
   const [hitMarkers, setHitMarkers] = useState<ProjectedHitMarker[]>([]);
+  const [zoomed, setZoomed] = useState(false);
+  const [showLeaveConfirm, setShowLeaveConfirm] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isPortrait, setIsPortrait] = useState(() =>
+    typeof window !== 'undefined'
+      ? window.innerHeight > window.innerWidth
+      : false
+  );
 
   useEffect(() => {
     wallSniper3DAudio.setMuted(muted);
   }, [muted]);
+
+  useEffect(() => {
+    if (match.phase !== 'AIM_SHOOT' && zoomed) {
+      setZoomed(false);
+    }
+  }, [match.phase, zoomed]);
+
+  useEffect(() => {
+    const syncViewportState = () => {
+      setIsPortrait(window.innerHeight > window.innerWidth);
+      const doc = document as Document & {
+        webkitFullscreenElement?: Element | null;
+      };
+      setIsFullscreen(
+        Boolean(doc.fullscreenElement || doc.webkitFullscreenElement)
+      );
+    };
+    syncViewportState();
+    window.addEventListener('resize', syncViewportState);
+    window.addEventListener('orientationchange', syncViewportState);
+    document.addEventListener('fullscreenchange', syncViewportState);
+    document.addEventListener('webkitfullscreenchange', syncViewportState);
+    return () => {
+      window.removeEventListener('resize', syncViewportState);
+      window.removeEventListener('orientationchange', syncViewportState);
+      document.removeEventListener('fullscreenchange', syncViewportState);
+      document.removeEventListener('webkitfullscreenchange', syncViewportState);
+    };
+  }, []);
+
+  const handleToggleFullscreen = useCallback(async () => {
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+    const root = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    };
+
+    try {
+      if (!doc.fullscreenElement && !doc.webkitFullscreenElement) {
+        if (root.requestFullscreen) {
+          await root.requestFullscreen();
+        } else if (root.webkitRequestFullscreen) {
+          await root.webkitRequestFullscreen();
+        }
+        try {
+          const orientation = screen.orientation as ScreenOrientation & {
+            lock?: (orientation: string) => Promise<void>;
+          };
+          await orientation?.lock?.('landscape');
+        } catch {
+          // Graceful fallback if orientation lock isn't supported
+        }
+      } else {
+        if (doc.exitFullscreen) {
+          await doc.exitFullscreen();
+        } else if (doc.webkitExitFullscreen) {
+          await doc.webkitExitFullscreen();
+        }
+        try {
+          screen.orientation?.unlock?.();
+        } catch {
+          // Ignore unlock failure
+        }
+      }
+    } catch {
+      // Ignore fullscreen denial in restricted iframes
+    }
+  }, []);
 
   const localSoldier = useMemo(
     () => match.soldiers.find((s) => s.playerId === localPlayerId) ?? null,
@@ -129,23 +207,31 @@ export const WallSniper3DArena: React.FC<WallSniper3DArenaProps> = ({
     canvasRef.current?.setJoystickInput(x, y);
   }, []);
 
+  const handleToggleZoom = useCallback(() => {
+    setZoomed((prev) => {
+      const next = !prev;
+      wallSniper3DAudio.playZoomClick(next);
+      return next;
+    });
+  }, []);
+
   const handleFireShot = useCallback(() => {
     canvasRef.current?.fireActiveAim();
   }, []);
 
   return (
-    <div className="h-[100dvh] w-full bg-[#090d16] text-slate-100 flex flex-col overflow-hidden select-none pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
-      {/* Compact Arcade Hub Header Bar (Consistent across all 6 games) */}
-      <header className="relative z-20 shrink-0 w-full bg-slate-950/95 border-b border-white/10 px-2.5 sm:px-4 py-1.5 flex flex-wrap items-center justify-between gap-2">
+    <div className="h-[100dvh] w-full bg-[#20263a] text-slate-100 flex flex-col overflow-hidden select-none pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
+      {/* Compact Header Bar (No mid-match Game Switcher) */}
+      <header className="relative z-20 shrink-0 w-full bg-slate-950/95 border-b border-white/10 px-2.5 sm:px-4 py-1.5 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={onExit}
-            aria-label="Leave Match"
-            className="min-h-[36px] px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-white/10 text-xs font-semibold text-slate-200 flex items-center gap-1 cursor-pointer"
+            onClick={() => setShowLeaveConfirm(true)}
+            aria-label="Leave to Lobby"
+            className="min-h-[36px] px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-white/10 text-xs font-semibold text-slate-200 flex items-center gap-1.5 cursor-pointer"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Lobby</span>
+            <span>Leave to Lobby</span>
           </button>
 
           {match.mode === 'online' && (
@@ -170,15 +256,28 @@ export const WallSniper3DArena: React.FC<WallSniper3DArenaProps> = ({
           )}
         </div>
 
-        <div className="order-3 sm:order-2 w-full sm:w-auto flex justify-center">
-          <GameSwitcherBar
-            activeGame="sniper3d"
-            onSwitchGame={onSwitchGame}
-            compact
-          />
+        <div className="px-3 py-1 rounded-xl bg-slate-900 border border-cyan-500/30 text-xs sm:text-sm font-display font-bold text-cyan-200 tracking-wide truncate">
+          🎯 Wall Sniper 3D
         </div>
 
-        <div className="order-2 sm:order-3 flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={handleToggleFullscreen}
+            aria-label={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen / Landscape'}
+            title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen / Landscape'}
+            className="min-h-[36px] px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-cyan-500/35 text-cyan-200 flex items-center gap-1 text-xs font-semibold cursor-pointer"
+          >
+            {isFullscreen ? (
+              <Minimize2 className="w-3.5 h-3.5" />
+            ) : (
+              <Maximize2 className="w-3.5 h-3.5" />
+            )}
+            <span className="hidden sm:inline">
+              {isFullscreen ? 'Exit Full' : 'Landscape'}
+            </span>
+          </button>
+
           {match.mode === 'online' && (
             <button
               type="button"
@@ -220,6 +319,7 @@ export const WallSniper3DArena: React.FC<WallSniper3DArenaProps> = ({
           localTeam={localTeam}
           localUnitId={localUnitId}
           canAimLocally={canAimLocally}
+          zoomed={zoomed}
           onLocalMove={onLocalMove}
           onRequestFire={onRequestFire}
           onTelemetryUpdate={setTelemetry}
@@ -234,10 +334,14 @@ export const WallSniper3DArena: React.FC<WallSniper3DArenaProps> = ({
           localTeam={localTeam}
           canAimLocally={canAimLocally}
           canSkipReposition={canSkipReposition}
+          zoomed={zoomed}
+          isPortrait={isPortrait}
           askPending={askPending}
           onJoystickChange={handleJoystickChange}
+          onToggleZoom={handleToggleZoom}
           onFireShot={handleFireShot}
           onSkipReposition={onSkipReposition}
+          onRequestFullscreen={handleToggleFullscreen}
           onAskForTurn={onAskForTurn}
           onPlayAITurn={onPlayAITurn}
           onRematch={onRematch}
@@ -252,6 +356,16 @@ export const WallSniper3DArena: React.FC<WallSniper3DArenaProps> = ({
           </div>
         )}
       </main>
+
+      <LeaveLobbyModal
+        open={showLeaveConfirm}
+        gameTitle="Wall Sniper 3D"
+        onCancel={() => setShowLeaveConfirm(false)}
+        onConfirmLeave={() => {
+          setShowLeaveConfirm(false);
+          onExit();
+        }}
+      />
     </div>
   );
 };

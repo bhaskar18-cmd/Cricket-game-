@@ -30,6 +30,7 @@ import {
   WALL_ROWS,
   createArenaEnvironment,
   createBrickWall,
+  createDuskSkyDome,
   createSoldierRig,
 } from '../utils/wallSniper3dModels';
 import { createProceduralTextures } from '../utils/wallSniper3dTextures';
@@ -42,6 +43,7 @@ export interface Sniper3DRadarTelemetryMark extends Sniper3DRadarMark {
 export interface Sniper3DLocalHudTelemetry {
   playerCovered: boolean;
   hasAimTarget: boolean;
+  aimingAtEnemyWall: boolean;
   radar: {
     ownWallCols: number[]; // length 12, screen left -> right
     enemyWallCols: number[]; // length 12, screen left -> right
@@ -76,6 +78,7 @@ interface WallSniper3DCanvasProps {
   localTeam: TeamId;
   localUnitId: Sniper3DUnitId | null;
   canAimLocally: boolean;
+  zoomed: boolean;
   onLocalMove: (unitId: Sniper3DUnitId, x: number, z: number, yaw: number) => void;
   onRequestFire: (targetPoint: { x: number; y: number; z: number }) => void;
   onTelemetryUpdate: (telemetry: Sniper3DLocalHudTelemetry) => void;
@@ -102,7 +105,7 @@ interface ActiveBullet {
   hitSoldierId: Sniper3DUnitId | null;
   hitSoldierNewHp: number | null;
   eliminated: boolean;
-  tracerMesh: THREE.Mesh;
+  tracerGroup: THREE.Group;
 }
 
 interface ActiveHitMarkerWorld {
@@ -119,7 +122,19 @@ interface DustPuff {
   vel: THREE.Vector3;
   life: number;
   maxLife: number;
+  startScale: number;
+  endScale: number;
+  startOpacity: number;
 }
+
+interface SparkParticle {
+  mesh: THREE.Mesh;
+  vel: THREE.Vector3;
+  life: number;
+  maxLife: number;
+}
+
+const MAX_SCORCH_DECALS = 24;
 
 // Pre-allocated math helpers outside animation loop (zero GC)
 const _v1 = new THREE.Vector3();
@@ -128,7 +143,7 @@ const _v3 = new THREE.Vector3();
 const _camTargetPos = new THREE.Vector3();
 const _camTargetLook = new THREE.Vector3();
 const _camCurrentLook = new THREE.Vector3(0, 1.2, 0);
-const _ndc = new THREE.Vector2();
+const _centerNdc = new THREE.Vector2(0, 0);
 const _losDir = new THREE.Vector3();
 const _losTarget = new THREE.Vector3();
 const _aimStartCamPos = new THREE.Vector3();
@@ -137,13 +152,15 @@ const _aimStartCamLook = new THREE.Vector3();
 function detectSoftwareWebGL(): boolean {
   try {
     const canvas = document.createElement('canvas');
-    const gl = canvas.getContext('webgl2');
+    const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
     if (!gl) return true;
     const ext = gl.getExtension('WEBGL_debug_renderer_info');
     const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
-    const gpu = String(gl.getParameter(param));
+    const gpu = String(gl.getParameter(param) || '');
     gl.getExtension('WEBGL_lose_context')?.loseContext();
-    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render|Mesa OffScreen/i.test(
+      gpu
+    );
   } catch {
     return false;
   }
@@ -161,6 +178,7 @@ export const WallSniper3DCanvas = forwardRef<
       localTeam,
       localUnitId,
       canAimLocally,
+      zoomed,
       onLocalMove,
       onRequestFire,
       onTelemetryUpdate,
@@ -177,6 +195,7 @@ export const WallSniper3DCanvas = forwardRef<
     const localTeamRef = useRef(localTeam);
     const localUnitIdRef = useRef(localUnitId);
     const canAimLocallyRef = useRef(canAimLocally);
+    const zoomedRef = useRef(zoomed);
     const onLocalMoveRef = useRef(onLocalMove);
     const onRequestFireRef = useRef(onRequestFire);
     const onTelemetryRef = useRef(onTelemetryUpdate);
@@ -188,6 +207,7 @@ export const WallSniper3DCanvas = forwardRef<
       localTeamRef.current = localTeam;
       localUnitIdRef.current = localUnitId;
       canAimLocallyRef.current = canAimLocally;
+      zoomedRef.current = zoomed;
       onLocalMoveRef.current = onLocalMove;
       onRequestFireRef.current = onRequestFire;
       onTelemetryRef.current = onTelemetryUpdate;
@@ -198,6 +218,7 @@ export const WallSniper3DCanvas = forwardRef<
       localTeam,
       localUnitId,
       canAimLocally,
+      zoomed,
       onLocalMove,
       onRequestFire,
       onTelemetryUpdate,
@@ -219,18 +240,23 @@ export const WallSniper3DCanvas = forwardRef<
       if (!container) return;
 
       const isSoftwareGl = detectSoftwareWebGL();
+      const shadowsEnabled = !isSoftwareGl;
+
       const renderer = new THREE.WebGLRenderer({
         antialias: !isSoftwareGl,
         powerPreference: 'high-performance',
+        alpha: false,
       });
       renderer.outputColorSpace = THREE.SRGBColorSpace;
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      renderer.toneMappingExposure = 1.12;
+      renderer.toneMappingExposure = 1.08;
       renderer.setPixelRatio(
         isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2)
       );
-      renderer.shadowMap.enabled = !isSoftwareGl;
-      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      renderer.shadowMap.enabled = shadowsEnabled;
+      if (shadowsEnabled) {
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      }
       renderer.setSize(container.clientWidth || 1, container.clientHeight || 1);
       renderer.domElement.style.display = 'block';
       renderer.domElement.style.width = '100%';
@@ -251,66 +277,92 @@ export const WallSniper3DCanvas = forwardRef<
         handleContextRestored
       );
 
+      // Dusk sky, atmospheric fog, and RoomEnvironment reflections
       const scene = new THREE.Scene();
-      scene.background = new THREE.Color(0x090d16);
-      scene.fog = new THREE.FogExp2(0x090d16, 0.017);
+      scene.background = new THREE.Color('#20263a');
+      scene.fog = new THREE.FogExp2('#24273b', 0.011);
 
       const pmremGenerator = new THREE.PMREMGenerator(renderer);
-      const envTexture = pmremGenerator.fromScene(
-        new RoomEnvironment(),
-        0.04
-      ).texture;
-      scene.environment = envTexture;
+      const roomEnv = new RoomEnvironment();
+      const envRT = pmremGenerator.fromScene(roomEnv, 0.04);
+      scene.environment = envRT.texture;
+      scene.environmentIntensity = 0.62;
+      roomEnv.dispose();
       pmremGenerator.dispose();
 
+      const skyDome = createDuskSkyDome();
+      scene.add(skyDome);
+
       const camera = new THREE.PerspectiveCamera(
-        54,
-        (container.clientWidth || 1) / (container.clientHeight || 1),
-        0.1,
-        120
+        58,
+        (container.clientWidth || 1) / Math.max(1, container.clientHeight || 1),
+        0.25,
+        160
       );
       const initialZDir = localTeamRef.current === 'B' ? -1 : 1;
-      camera.position.set(0, 4.4, 15.5 * initialZDir);
-      _camCurrentLook.set(0, 1.2, -1.5 * initialZDir);
+      camera.position.set(0, 5.2, 20.3 * initialZDir);
+      _camCurrentLook.set(0, 1.0, 6.8 * initialZDir);
       camera.lookAt(_camCurrentLook);
 
-      // 3-Point Tactical Arena Lighting Rig
-      const hemiLight = new THREE.HemisphereLight(0x7dd3fc, 0x1e1b2e, 0.8);
+      // Atmospheric Dusk Lighting Rig
+      const hemiLight = new THREE.HemisphereLight('#7898d4', '#402c22', 0.88);
       scene.add(hemiLight);
 
-      const keyLight = new THREE.DirectionalLight(0xffe6c7, 2.15);
-      keyLight.position.set(14, 22, 12);
-      keyLight.castShadow = !isSoftwareGl;
-      keyLight.shadow.mapSize.width = 2048;
-      keyLight.shadow.mapSize.height = 2048;
-      keyLight.shadow.camera.near = 2;
-      keyLight.shadow.camera.far = 65;
-      keyLight.shadow.camera.left = -18;
-      keyLight.shadow.camera.right = 18;
-      keyLight.shadow.camera.top = 18;
-      keyLight.shadow.camera.bottom = -18;
-      keyLight.shadow.bias = -0.0004;
-      keyLight.shadow.normalBias = 0.02;
-      scene.add(keyLight);
+      const sunLight = new THREE.DirectionalLight('#ffae70', 2.45);
+      sunLight.position.set(-20, 14, -26);
+      sunLight.castShadow = shadowsEnabled;
+      if (shadowsEnabled) {
+        sunLight.shadow.mapSize.set(2048, 2048);
+        sunLight.shadow.camera.near = 2;
+        sunLight.shadow.camera.far = 78;
+        sunLight.shadow.camera.left = -22;
+        sunLight.shadow.camera.right = 22;
+        sunLight.shadow.camera.top = 22;
+        sunLight.shadow.camera.bottom = -22;
+        sunLight.shadow.bias = -0.0006;
+        sunLight.shadow.normalBias = 0.02;
+      }
+      scene.add(sunLight);
 
-      const cyanLaneLight = new THREE.PointLight(0x22d3ee, 2.2, 26, 1.4);
-      cyanLaneLight.position.set(0, 4.5, 10.5);
-      scene.add(cyanLaneLight);
+      const rimLight = new THREE.DirectionalLight('#668cd4', 0.65);
+      rimLight.position.set(16, 10, 22);
+      scene.add(rimLight);
 
-      const purpleLaneLight = new THREE.PointLight(0xc084fc, 2.2, 26, 1.4);
-      purpleLaneLight.position.set(0, 4.5, -10.5);
-      scene.add(purpleLaneLight);
+      const lampLight1 = new THREE.PointLight('#ffb168', 5.0, 20, 1.7);
+      lampLight1.position.set(-13.2, 5.5, 10.0);
+      scene.add(lampLight1);
+
+      const lampLight2 = new THREE.PointLight('#ffb168', 5.0, 20, 1.7);
+      lampLight2.position.set(13.2, 5.5, -10.0);
+      scene.add(lampLight2);
+
+      const muzzleFlashLight = new THREE.PointLight('#ffd27a', 0, 10, 1.8);
+      scene.add(muzzleFlashLight);
+      let muzzleFlashTimer = 0;
+
+      const muzzleFlashMesh = new THREE.Mesh(
+        new THREE.SphereGeometry(0.18, 10, 8),
+        new THREE.MeshBasicMaterial({
+          color: '#ffe08a',
+          transparent: true,
+          opacity: 0.95,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      );
+      muzzleFlashMesh.visible = false;
+      scene.add(muzzleFlashMesh);
 
       const textures = createProceduralTextures(renderer);
-      const arenaEnv = createArenaEnvironment(textures);
+      const arenaEnv = createArenaEnvironment(textures, shadowsEnabled);
       scene.add(arenaEnv.group);
 
-      const wallA = createBrickWall('A', PLAYER_WALL_Z, textures);
-      const wallB = createBrickWall('B', ENEMY_WALL_Z, textures);
+      const wallA = createBrickWall('A', PLAYER_WALL_Z, textures, shadowsEnabled);
+      const wallB = createBrickWall('B', ENEMY_WALL_Z, textures, shadowsEnabled);
       scene.add(wallA.group);
       scene.add(wallB.group);
 
-      // Build quick lookup from engine brickId ("A-0-3") -> mesh
+      // Lookup from engine brickId ("A-0-3") -> brick mesh
       const brickMeshById = new Map<string, THREE.Mesh>();
       for (const rec of wallA.brickRecords) {
         const mesh = wallA.brickMeshes.find((m) => m.userData.brickId === rec.id);
@@ -324,73 +376,36 @@ export const WallSniper3DCanvas = forwardRef<
       const soldierRigs = new Map<Sniper3DUnitId, SoldierRig>();
       (['A1', 'A2', 'B1', 'B2'] as Sniper3DUnitId[]).forEach((id) => {
         const team: TeamId = id.startsWith('A') ? 'A' : 'B';
-        const rig = createSoldierRig(id, team);
+        const rig = createSoldierRig(id, team, shadowsEnabled);
         rig.root.visible = false;
         scene.add(rig.root);
         soldierRigs.set(id, rig);
       });
 
-      // 3D Sniper Laser Beam & Crosshair Dot
-      const laserGeo = new THREE.BufferGeometry().setFromPoints([
-        new THREE.Vector3(0, 0, 0),
-        new THREE.Vector3(0, 0, -1),
-      ]);
-      const laserMat = new THREE.LineBasicMaterial({
-        color: 0x22d3ee,
-        transparent: true,
-        opacity: 0.9,
-      });
-      const laserLine = new THREE.Line(laserGeo, laserMat);
-      laserLine.visible = false;
-      laserLine.frustumCulled = false;
-      scene.add(laserLine);
-
-      const reticleGroup = new THREE.Group();
-      const reticleDotMat = new THREE.MeshBasicMaterial({ color: 0x22d3ee });
-      const reticleDot = new THREE.Mesh(
-        new THREE.SphereGeometry(0.09, 10, 10),
-        reticleDotMat
-      );
-      const reticleRingMat = new THREE.MeshBasicMaterial({
-        color: 0x22d3ee,
-        side: THREE.DoubleSide,
-        transparent: true,
-        opacity: 0.85,
-      });
-      const reticleRing = new THREE.Mesh(
-        new THREE.RingGeometry(0.16, 0.23, 24),
-        reticleRingMat
-      );
-      reticleGroup.add(reticleDot, reticleRing);
-      reticleGroup.visible = false;
-      scene.add(reticleGroup);
-
-      const muzzleFlashLight = new THREE.PointLight(0xfef08a, 0, 9);
-      scene.add(muzzleFlashLight);
-      let muzzleFlashTimer = 0;
-
+      // Pooled Debris, Dust, Sparks & Scorch Decals
       const debrisList: DebrisChunk[] = [];
-      const debrisGeo = new THREE.BoxGeometry(0.32, 0.2, 0.24);
-      const debrisMat = new THREE.MeshStandardMaterial({
+      const debrisGeo = new THREE.BoxGeometry(0.24, 0.16, 0.18);
+      const brickDebrisMat = new THREE.MeshStandardMaterial({
         map: textures.brickMap,
-        roughness: 0.86,
-        metalness: 0.04,
-        color: 0xb4533c,
+        roughness: 0.9,
+      });
+      const concreteDebrisMat = new THREE.MeshStandardMaterial({
+        map: textures.concreteMap,
+        roughness: 0.92,
       });
       const activeBullets: ActiveBullet[] = [];
       const worldHitMarkers: ActiveHitMarkerWorld[] = [];
       const dustPuffs: DustPuff[] = [];
-      const footstepGeo = new THREE.SphereGeometry(0.14, 6, 6);
-      const footstepMat = new THREE.MeshBasicMaterial({
-        color: 0x94a3b8,
-        transparent: true,
-        opacity: 0.32,
-        depthWrite: false,
-      });
+      const sparkPool: SparkParticle[] = [];
+      const scorchPool: THREE.Mesh[] = [];
+      const dustGeo = new THREE.SphereGeometry(0.26, 10, 8);
+      const sparkGeo = new THREE.BoxGeometry(0.05, 0.05, 0.22);
+      const scorchGeo = new THREE.PlaneGeometry(1.15, 1.15);
+      scorchGeo.rotateX(-Math.PI / 2);
 
       // Local smooth movement & sync tracking
       let localPosX = 0;
-      let localPosZ = 10.2;
+      let localPosZ = localTeamRef.current === 'B' ? -12.8 : 12.8;
       let initializedLocalPos = false;
       const smoothPosMap = new Map<Sniper3DUnitId, { x: number; z: number }>();
       let lastMoveEmitTime = 0;
@@ -399,79 +414,214 @@ export const WallSniper3DCanvas = forwardRef<
       let lastProcessedShotSeq = matchRef.current.lastShotEvent?.seq ?? 0;
       let lastCountdownSecond = 5;
       let nextMarkerId = 1;
-      let recoilAmount = 0;
+      let recoilPitch = 0;
+      let recoilBack = 0;
 
-      // Camera orbit + 0.4s aim transition state
+      // Free-Look 360 Orbit + Elevated Over-the-Shoulder Aim State
+      let targetChaseYaw = 0;
       let chaseYaw = 0;
-      let actualChaseYaw = 0;
+      let aimYaw = 0;
+      let aimPitch = 0;
       let aimTransitionT = 1;
-      let aimStartFov = 54;
-      let orbitPointerId: number | null = null;
-      let lastOrbitX = 0;
+      let aimStartFov = 58;
+      let footstepAccum = 0;
 
-      // Input state (joystick + WASD + drag-to-aim)
+      // Input state (joystick + WASD + touch look/aim)
       const keysDown = new Set<string>();
       let joyX = 0;
       let joyY = 0;
-      let aimWorldX = 0;
-      let aimWorldY = 1.15;
-      let activeDragPointerId: number | null = null;
-      let lastDragX = 0;
-      let lastDragY = 0;
-      let dragMovedDist = 0;
+      let lookPointerId: number | null = null;
+      let lastPtrX = 0;
+      let lastPtrY = 0;
 
       const raycaster = new THREE.Raycaster();
       const losRaycaster = new THREE.Raycaster();
 
+      const addScorchDecal = (x: number, z: number) => {
+        const mat = new THREE.MeshBasicMaterial({
+          map: textures.scorchMap,
+          transparent: true,
+          opacity: 0.85,
+          depthWrite: false,
+        });
+        const decal = new THREE.Mesh(scorchGeo, mat);
+        decal.position.set(x, 0.018 + scorchPool.length * 0.0005, z);
+        decal.rotation.y = Math.random() * Math.PI * 2;
+        scene.add(decal);
+        scorchPool.push(decal);
+        if (scorchPool.length > MAX_SCORCH_DECALS) {
+          const oldest = scorchPool.shift();
+          if (oldest) {
+            scene.remove(oldest);
+            (oldest.material as THREE.Material).dispose();
+          }
+        }
+      };
+
       const spawnFootstepDust = (x: number, z: number) => {
-        if (dustPuffs.length > 40) return;
-        const mesh = new THREE.Mesh(footstepGeo, footstepMat);
+        if (dustPuffs.length > 42) return;
+        const mat = new THREE.MeshBasicMaterial({
+          color: '#b8a99a',
+          transparent: true,
+          opacity: 0.32,
+          depthWrite: false,
+        });
+        const mesh = new THREE.Mesh(dustGeo, mat);
         mesh.position.set(
-          x + (Math.random() - 0.5) * 0.25,
-          0.07,
-          z + (Math.random() - 0.5) * 0.25
+          x + (Math.random() - 0.5) * 0.22,
+          0.14,
+          z + (Math.random() - 0.5) * 0.22
         );
-        mesh.scale.setScalar(0.6 + Math.random() * 0.45);
         scene.add(mesh);
         dustPuffs.push({
           mesh,
           vel: new THREE.Vector3(
-            (Math.random() - 0.5) * 0.45,
-            0.35 + Math.random() * 0.25,
-            (Math.random() - 0.5) * 0.45
+            (Math.random() - 0.5) * 0.35,
+            0.42,
+            (Math.random() - 0.5) * 0.35
           ),
-          life: 0.45,
-          maxLife: 0.45,
+          life: 0.55,
+          maxLife: 0.55,
+          startScale: 0.42,
+          endScale: 1.45,
+          startOpacity: 0.32,
         });
       };
 
-      const spawnBrickDebris = (worldPos: THREE.Vector3) => {
+      const spawnBrickShatter = (worldPos: THREE.Vector3, includeCap: boolean) => {
         for (let i = 0; i < 10; i++) {
-          const mesh = new THREE.Mesh(debrisGeo, debrisMat);
+          const mesh = new THREE.Mesh(debrisGeo, brickDebrisMat);
           mesh.position.set(
-            worldPos.x + (Math.random() - 0.5) * 0.9,
-            worldPos.y + (Math.random() - 0.5) * 0.45,
-            worldPos.z + (Math.random() - 0.5) * 0.35
+            worldPos.x + (Math.random() - 0.5) * 1.2,
+            worldPos.y + (Math.random() - 0.5) * 0.7,
+            worldPos.z + (Math.random() - 0.5) * 0.5
           );
-          mesh.scale.setScalar(0.65 + Math.random() * 0.65);
-          mesh.castShadow = !isSoftwareGl;
+          mesh.scale.setScalar(0.65 + Math.random() * 0.75);
+          mesh.castShadow = shadowsEnabled;
           scene.add(mesh);
-
           debrisList.push({
             mesh,
             vel: new THREE.Vector3(
               (Math.random() - 0.5) * 6.5,
-              2.2 + Math.random() * 4.2,
-              (Math.random() - 0.5) * 5.2
+              2.4 + Math.random() * 4.2,
+              (Math.random() - 0.5) * 6.5
             ),
             rotVel: new THREE.Vector3(
-              (Math.random() - 0.5) * 12,
-              (Math.random() - 0.5) * 12,
-              (Math.random() - 0.5) * 12
+              (Math.random() - 0.5) * 14,
+              (Math.random() - 0.5) * 14,
+              (Math.random() - 0.5) * 14
             ),
-            life: 2.2,
-            maxLife: 2.2,
+            life: 1.85,
+            maxLife: 1.85,
           });
+        }
+
+        if (includeCap) {
+          for (let c = 0; c < 3; c++) {
+            const capChunk = new THREE.Mesh(debrisGeo, concreteDebrisMat);
+            capChunk.position.set(
+              worldPos.x + (c - 1) * 0.35,
+              worldPos.y + 0.72,
+              worldPos.z
+            );
+            capChunk.scale.set(1.1, 0.55, 1.15);
+            scene.add(capChunk);
+            debrisList.push({
+              mesh: capChunk,
+              vel: new THREE.Vector3(
+                (Math.random() - 0.5) * 4.5,
+                2.8 + Math.random() * 3.0,
+                (Math.random() - 0.5) * 4.5
+              ),
+              rotVel: new THREE.Vector3(8, 6, 9),
+              life: 1.9,
+              maxLife: 1.9,
+            });
+          }
+        }
+
+        for (let d = 0; d < 7; d++) {
+          const mat = new THREE.MeshBasicMaterial({
+            color: d % 2 === 0 ? '#c2a692' : '#967c6a',
+            transparent: true,
+            opacity: 0.52,
+            depthWrite: false,
+          });
+          const mesh = new THREE.Mesh(dustGeo, mat);
+          mesh.position.set(
+            worldPos.x + (Math.random() - 0.5) * 0.6,
+            worldPos.y + (Math.random() - 0.5) * 0.4,
+            worldPos.z + (Math.random() - 0.5) * 0.4
+          );
+          scene.add(mesh);
+          dustPuffs.push({
+            mesh,
+            vel: new THREE.Vector3(
+              (Math.random() - 0.5) * 1.4,
+              0.7 + Math.random() * 1.2,
+              (Math.random() - 0.5) * 1.4
+            ),
+            life: 1.1,
+            maxLife: 1.1,
+            startScale: 0.9,
+            endScale: 3.4,
+            startOpacity: 0.52,
+          });
+        }
+
+        for (let s = 0; s < 10; s++) {
+          const mat = new THREE.MeshBasicMaterial({
+            color: s % 2 === 0 ? '#ffcf6e' : '#ff7b3b',
+            transparent: true,
+            opacity: 0.95,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+          });
+          const mesh = new THREE.Mesh(sparkGeo, mat);
+          mesh.position.copy(worldPos);
+          const vel = new THREE.Vector3(
+            (Math.random() - 0.5) * 9.5,
+            1.6 + Math.random() * 5.2,
+            (Math.random() - 0.5) * 9.5
+          );
+          mesh.lookAt(
+            worldPos.x + vel.x,
+            worldPos.y + vel.y,
+            worldPos.z + vel.z
+          );
+          scene.add(mesh);
+          sparkPool.push({ mesh, vel, life: 0.42, maxLife: 0.42 });
+        }
+
+        addScorchDecal(
+          worldPos.x,
+          worldPos.z + (worldPos.z > 0 ? -0.45 : 0.45)
+        );
+      };
+
+      const spawnHitImpact = (worldPos: THREE.Vector3, isTeamAHit: boolean) => {
+        for (let s = 0; s < 12; s++) {
+          const mat = new THREE.MeshBasicMaterial({
+            color: isTeamAHit ? '#22d3ee' : '#c084fc',
+            transparent: true,
+            opacity: 0.95,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+          });
+          const mesh = new THREE.Mesh(sparkGeo, mat);
+          mesh.position.copy(worldPos);
+          const vel = new THREE.Vector3(
+            (Math.random() - 0.5) * 8,
+            1.2 + Math.random() * 4.5,
+            (Math.random() - 0.5) * 8
+          );
+          mesh.lookAt(
+            worldPos.x + vel.x,
+            worldPos.y + vel.y,
+            worldPos.z + vel.z
+          );
+          scene.add(mesh);
+          sparkPool.push({ mesh, vel, life: 0.46, maxLife: 0.46 });
         }
       };
 
@@ -481,7 +631,6 @@ export const WallSniper3DCanvas = forwardRef<
             const idx = row * WALL_COLS + col;
             const meshA = brickMeshById.get(`A-${row}-${col}`);
             if (meshA) {
-              // Keep brick hidden while an incoming bullet is mid-flight toward it
               const pendingFlight = activeBullets.some(
                 (b) => b.hitBrickId === `A-${row}-${col}`
               );
@@ -502,30 +651,39 @@ export const WallSniper3DCanvas = forwardRef<
         }
       };
 
-      const getHumanAimPoint = (shooter: Sniper3DSoldierState): THREE.Vector3 => {
+      const getCrosshairTargetPoint = (
+        shooter: Sniper3DSoldierState
+      ): THREE.Vector3 => {
         const oppTeam: TeamId = shooter.team === 'A' ? 'B' : 'A';
-        const oppWallZ = oppTeam === 'B' ? ENEMY_WALL_Z : PLAYER_WALL_Z;
         const oppWall = oppTeam === 'B' ? wallB : wallA;
 
-        const target = new THREE.Vector3(aimWorldX, aimWorldY, oppWallZ);
-        const rig = soldierRigs.get(shooter.id)!;
-        rig.muzzleAnchor.getWorldPosition(_v1);
-        const dir = target.clone().sub(_v1).normalize();
-        raycaster.set(_v1, dir);
+        camera.updateMatrixWorld(true);
+        raycaster.setFromCamera(_centerNdc, camera);
 
-        const intactOpp = oppWall.brickMeshes.filter((m) => m.visible);
-        const brickHits = raycaster.intersectObjects(intactOpp, false);
-        if (brickHits.length > 0) {
-          return brickHits[0].point.clone();
+        const targets: THREE.Object3D[] = oppWall.brickMeshes.filter(
+          (m) => m.visible
+        );
+        matchRef.current.soldiers.forEach((s) => {
+          if (s.team === oppTeam && s.hp > 0) {
+            const rig = soldierRigs.get(s.id);
+            if (rig) {
+              rig.root.updateMatrixWorld(true);
+              targets.push(rig.hitboxMesh);
+            }
+          }
+        });
+
+        const hits = raycaster.intersectObjects(targets, false);
+        if (hits.length > 0) {
+          return hits[0].point.clone();
         }
-        const enemyTargets = matchRef.current.soldiers
-          .filter((s) => s.team === oppTeam && s.hp > 0)
-          .map((s) => soldierRigs.get(s.id)!.hitboxMesh);
-        const soldierHits = raycaster.intersectObjects(enemyTargets, false);
-        if (soldierHits.length > 0) {
-          return soldierHits[0].point.clone();
+        const groundHits = raycaster.intersectObject(arenaEnv.groundMesh, false);
+        if (groundHits.length > 0) {
+          return groundHits[0].point.clone();
         }
-        return target;
+        return raycaster.ray.origin
+          .clone()
+          .addScaledVector(raycaster.ray.direction, 40);
       };
 
       actionsRef.current = {
@@ -538,14 +696,13 @@ export const WallSniper3DCanvas = forwardRef<
           if (state.phase !== 'AIM_SHOOT' || !canAimLocallyRef.current) return;
           const active = state.soldiers[state.turnIndex];
           if (!active || active.hp <= 0) return;
-          const pt = getHumanAimPoint(active);
+          const pt = getCrosshairTargetPoint(active);
           onRequestFireRef.current({ x: pt.x, y: pt.y, z: pt.z });
         },
       };
 
       // Keyboard WASD / Arrow / Spacebar handlers
       const onKeyDown = (e: KeyboardEvent) => {
-        // Skip shortcuts if user is typing in chat input
         const tag = (e.target as HTMLElement | null)?.tagName;
         if (tag === 'INPUT' || tag === 'TEXTAREA') return;
         keysDown.add(e.code);
@@ -564,96 +721,55 @@ export const WallSniper3DCanvas = forwardRef<
       window.addEventListener('keydown', onKeyDown);
       window.addEventListener('keyup', onKeyUp);
 
-      const maxOrbitYaw = THREE.MathUtils.degToRad(55);
-
       const onPointerDown = (e: PointerEvent) => {
         const rect = renderer.domElement.getBoundingClientRect();
         const state = matchRef.current;
 
         if (state.phase === 'REPOSITION') {
-          if (e.clientX >= rect.left + rect.width * 0.36) {
-            orbitPointerId = e.pointerId;
-            lastOrbitX = e.clientX;
+          const normX = (e.clientX - rect.left) / Math.max(1, rect.width);
+          if (normX >= 0.4 && lookPointerId === null) {
+            lookPointerId = e.pointerId;
+            lastPtrX = e.clientX;
+            lastPtrY = e.clientY;
           }
           return;
         }
 
-        if (state.phase !== 'AIM_SHOOT' || !canAimLocallyRef.current) return;
-        activeDragPointerId = e.pointerId;
-        lastDragX = e.clientX;
-        lastDragY = e.clientY;
-        dragMovedDist = 0;
+        if (
+          state.phase === 'AIM_SHOOT' &&
+          canAimLocallyRef.current &&
+          lookPointerId === null
+        ) {
+          lookPointerId = e.pointerId;
+          lastPtrX = e.clientX;
+          lastPtrY = e.clientY;
+        }
       };
 
       const onPointerMove = (e: PointerEvent) => {
-        const state = matchRef.current;
-        if (orbitPointerId === e.pointerId && state.phase === 'REPOSITION') {
-          const dx = e.clientX - lastOrbitX;
-          lastOrbitX = e.clientX;
-          const width = container.clientWidth || 800;
-          chaseYaw = THREE.MathUtils.clamp(
-            chaseYaw - (dx / width) * Math.PI * 1.15,
-            -maxOrbitYaw,
-            maxOrbitYaw
-          );
-          return;
-        }
-
-        if (
-          activeDragPointerId !== e.pointerId ||
-          state.phase !== 'AIM_SHOOT' ||
-          !canAimLocallyRef.current
-        ) {
-          return;
-        }
-        const dx = e.clientX - lastDragX;
-        const dy = e.clientY - lastDragY;
-        lastDragX = e.clientX;
-        lastDragY = e.clientY;
-        dragMovedDist += Math.hypot(dx, dy);
-
-        const width = container.clientWidth || 800;
-        const height = container.clientHeight || 600;
-        const active = state.soldiers[state.turnIndex];
-        const xSign = active?.team === 'B' ? -1 : 1;
-
-        aimWorldX = THREE.MathUtils.clamp(
-          aimWorldX + (dx / width) * 18 * xSign,
-          -11.2,
-          11.2
-        );
-        aimWorldY = THREE.MathUtils.clamp(
-          aimWorldY - (dy / height) * 5.2,
-          0.3,
-          2.15
-        );
-      };
-
-      const onPointerUp = (e: PointerEvent) => {
-        if (orbitPointerId === e.pointerId) {
-          orbitPointerId = null;
-        }
-        if (activeDragPointerId !== e.pointerId) return;
-        activeDragPointerId = null;
+        if (lookPointerId !== e.pointerId) return;
+        const dx = e.clientX - lastPtrX;
+        const dy = e.clientY - lastPtrY;
+        lastPtrX = e.clientX;
+        lastPtrY = e.clientY;
 
         const state = matchRef.current;
-        if (
-          dragMovedDist < 8 &&
+        if (state.phase === 'REPOSITION') {
+          // 360-degree horizontal free-look around the player during Move & Hide
+          targetChaseYaw -= dx * 0.0065;
+        } else if (
           state.phase === 'AIM_SHOOT' &&
           canAimLocallyRef.current
         ) {
-          const active = state.soldiers[state.turnIndex];
-          const oppWall = active?.team === 'B' ? wallA : wallB;
-          const rect = renderer.domElement.getBoundingClientRect();
-          _ndc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-          _ndc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
-          raycaster.setFromCamera(_ndc, camera);
-          const intact = oppWall.brickMeshes.filter((m) => m.visible);
-          const hits = raycaster.intersectObjects(intact, false);
-          if (hits.length > 0) {
-            aimWorldX = THREE.MathUtils.clamp(hits[0].point.x, -11.2, 11.2);
-            aimWorldY = THREE.MathUtils.clamp(hits[0].point.y, 0.3, 2.15);
-          }
+          const sens = zoomedRef.current ? 0.0014 : 0.0028;
+          aimYaw = THREE.MathUtils.clamp(aimYaw - dx * sens, -0.82, 0.82);
+          aimPitch = THREE.MathUtils.clamp(aimPitch - dy * sens, -0.22, 0.28);
+        }
+      };
+
+      const onPointerUp = (e: PointerEvent) => {
+        if (lookPointerId === e.pointerId) {
+          lookPointerId = null;
         }
       };
 
@@ -663,12 +779,17 @@ export const WallSniper3DCanvas = forwardRef<
       window.addEventListener('pointercancel', onPointerUp);
 
       const handleResize = () => {
-        const w = container.clientWidth || window.innerWidth;
-        const h = container.clientHeight || window.innerHeight;
-        camera.aspect = w / Math.max(1, h);
+        const w = Math.max(1, container.clientWidth || window.innerWidth);
+        const h = Math.max(1, container.clientHeight || window.innerHeight);
+        renderer.setPixelRatio(
+          isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2)
+        );
+        camera.aspect = w / h;
         camera.updateProjectionMatrix();
-        renderer.setSize(w, h);
+        renderer.setSize(w, h, false);
       };
+      window.addEventListener('resize', handleResize);
+      window.addEventListener('orientationchange', handleResize);
       const resizeObserver = new ResizeObserver(handleResize);
       resizeObserver.observe(container);
 
@@ -681,10 +802,13 @@ export const WallSniper3DCanvas = forwardRef<
       let disposed = false;
       let telemetryAccumulator = 0;
 
-      const computeColumnCover = (wall: typeof wallA, x: number): boolean => {
+      const computeColumnCover = (
+        wall: typeof wallA,
+        x: number
+      ): boolean => {
         if (Math.abs(x) > (WALL_COLS * BRICK_WIDTH) / 2) return false;
         const col = THREE.MathUtils.clamp(
-          Math.round(x / BRICK_WIDTH + (WALL_COLS - 1) / 2),
+          Math.floor((x + (WALL_COLS * BRICK_WIDTH) / 2) / BRICK_WIDTH),
           0,
           WALL_COLS - 1
         );
@@ -707,7 +831,7 @@ export const WallSniper3DCanvas = forwardRef<
         const intactOpp = oppWall.brickMeshes.filter((m) => m.visible);
         if (intactOpp.length === 0) return true;
 
-        const checkHeights = [0.68, 1.16];
+        const checkHeights = [0.75, 1.45];
         for (const hy of checkHeights) {
           _losTarget.set(enemy.x, hy, enemy.z);
           const dist = camera.position.distanceTo(_losTarget);
@@ -740,7 +864,9 @@ export const WallSniper3DCanvas = forwardRef<
           state.soldiers[0];
 
         const localX =
-          localSoldier && localSoldier.id === localUnitIdRef.current && initializedLocalPos
+          localSoldier &&
+          localSoldier.id === localUnitIdRef.current &&
+          initializedLocalPos
             ? localPosX
             : localSoldier?.x ?? 0;
         const playerCovered = localSoldier
@@ -753,20 +879,40 @@ export const WallSniper3DCanvas = forwardRef<
             : Array.from({ length: WALL_COLS }, (_, i) => i);
 
         const ownWallCols = colOrder.map((col) => {
-          const b0 = ownWall.brickRecords.find((b) => b.col === col && b.row === 0)?.intact ? 1 : 0;
-          const b1 = ownWall.brickRecords.find((b) => b.col === col && b.row === 1)?.intact ? 1 : 0;
+          const b0 = ownWall.brickRecords.find(
+            (b) => b.col === col && b.row === 0
+          )?.intact
+            ? 1
+            : 0;
+          const b1 = ownWall.brickRecords.find(
+            (b) => b.col === col && b.row === 1
+          )?.intact
+            ? 1
+            : 0;
           return b0 + b1;
         });
 
         const enemyWallCols = colOrder.map((col) => {
-          const b0 = oppWall.brickRecords.find((b) => b.col === col && b.row === 0)?.intact ? 1 : 0;
-          const b1 = oppWall.brickRecords.find((b) => b.col === col && b.row === 1)?.intact ? 1 : 0;
+          const b0 = oppWall.brickRecords.find(
+            (b) => b.col === col && b.row === 0
+          )?.intact
+            ? 1
+            : 0;
+          const b1 = oppWall.brickRecords.find(
+            (b) => b.col === col && b.row === 1
+          )?.intact
+            ? 1
+            : 0;
           return b0 + b1;
         });
 
         const halfW = (WALL_COLS * BRICK_WIDTH) / 2;
         const mapX = (x: number) => {
-          const raw = THREE.MathUtils.clamp((x + halfW) / (halfW * 2), 0.02, 0.98);
+          const raw = THREE.MathUtils.clamp(
+            (x + halfW) / (halfW * 2),
+            0.02,
+            0.98
+          );
           return viewerTeam === 'B' ? 1 - raw : raw;
         };
 
@@ -785,12 +931,14 @@ export const WallSniper3DCanvas = forwardRef<
             const nz =
               viewerTeam === 'A'
                 ? THREE.MathUtils.clamp(
-                    (sz - PLAYER_ZONE_Z_MIN) / (PLAYER_ZONE_Z_MAX - PLAYER_ZONE_Z_MIN),
+                    (sz - PLAYER_ZONE_Z_MIN) /
+                      (PLAYER_ZONE_Z_MAX - PLAYER_ZONE_Z_MIN),
                     0,
                     1
                   )
                 : THREE.MathUtils.clamp(
-                    (ENEMY_ZONE_Z_MAX - sz) / (ENEMY_ZONE_Z_MAX - ENEMY_ZONE_Z_MIN),
+                    (ENEMY_ZONE_Z_MAX - sz) /
+                      (ENEMY_ZONE_Z_MAX - ENEMY_ZONE_Z_MIN),
                     0,
                     1
                   );
@@ -804,21 +952,25 @@ export const WallSniper3DCanvas = forwardRef<
           });
 
         const revealedEnemies = state.soldiers
-          .filter((s) => s.team === oppTeam && isEnemyLineOfSightVisible(s, oppWall))
+          .filter(
+            (s) =>
+              s.team === oppTeam && isEnemyLineOfSightVisible(s, oppWall)
+          )
           .map((s) => {
             const pos = smoothPosMap.get(s.id);
             const sx = pos?.x ?? s.x;
             const sz = pos?.z ?? s.z;
-            // Normalized distance away from opposing wall toward enemy backline (0 = back, 1 = near wall)
             const nz =
               oppTeam === 'B'
                 ? THREE.MathUtils.clamp(
-                    (sz - ENEMY_ZONE_Z_MIN) / (ENEMY_ZONE_Z_MAX - ENEMY_ZONE_Z_MIN),
+                    (sz - ENEMY_ZONE_Z_MIN) /
+                      (ENEMY_ZONE_Z_MAX - ENEMY_ZONE_Z_MIN),
                     0,
                     1
                   )
                 : THREE.MathUtils.clamp(
-                    (PLAYER_ZONE_Z_MAX - sz) / (PLAYER_ZONE_Z_MAX - PLAYER_ZONE_Z_MIN),
+                    (PLAYER_ZONE_Z_MAX - sz) /
+                      (PLAYER_ZONE_Z_MAX - PLAYER_ZONE_Z_MIN),
                     0,
                     1
                   );
@@ -838,9 +990,35 @@ export const WallSniper3DCanvas = forwardRef<
             isEnemyWall: m.team === oppTeam,
           }));
 
+        // Crosshair aim lock check
+        let hasAimTarget = false;
+        let aimingAtEnemyWall = false;
+        if (state.phase === 'AIM_SHOOT' && canAimLocallyRef.current) {
+          raycaster.setFromCamera(_centerNdc, camera);
+          const targets: THREE.Object3D[] = oppWall.brickMeshes.filter(
+            (m) => m.visible
+          );
+          state.soldiers.forEach((s) => {
+            if (s.team === oppTeam && s.hp > 0) {
+              const rig = soldierRigs.get(s.id);
+              if (rig && rig.root.visible) {
+                targets.push(rig.hitboxMesh);
+              }
+            }
+          });
+          const hits = raycaster.intersectObjects(targets, false);
+          if (hits.length > 0) {
+            aimingAtEnemyWall = true;
+            hasAimTarget = hits.some(
+              (h) => h.object.userData.kind === 'soldier'
+            );
+          }
+        }
+
         onTelemetryRef.current({
           playerCovered,
-          hasAimTarget: reticleGroup.visible,
+          hasAimTarget,
+          aimingAtEnemyWall,
           radar: {
             ownWallCols,
             enemyWallCols,
@@ -849,23 +1027,6 @@ export const WallSniper3DCanvas = forwardRef<
             shotMarks,
           },
         });
-      };
-
-      const afterDraw = (cb: () => void) => {
-        const gl = renderer.getContext() as WebGL2RenderingContext;
-        const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-        gl.flush();
-        const poll = () => {
-          if (disposed) return;
-          const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
-          if (state === gl.UNSIGNALED) {
-            frameId = window.setTimeout(poll, 5);
-          } else {
-            if (sync) gl.deleteSync(sync);
-            frameId = window.setTimeout(cb, 80);
-          }
-        };
-        frameId = window.setTimeout(poll, 5);
       };
 
       const tick = () => {
@@ -880,11 +1041,14 @@ export const WallSniper3DCanvas = forwardRef<
         const myUnitId = localUnitIdRef.current;
         const canAim = canAimLocallyRef.current;
 
-        // Initialize or re-sync local coordinates on match start / phase entry
+        // Sync local player coordinates on match start / phase entry
         if (myUnitId) {
           const myUnit = state.soldiers.find((s) => s.id === myUnitId);
           if (myUnit) {
-            if (!initializedLocalPos || (prevPhase !== 'REPOSITION' && state.phase === 'REPOSITION')) {
+            if (
+              !initializedLocalPos ||
+              (prevPhase !== 'REPOSITION' && state.phase === 'REPOSITION')
+            ) {
               localPosX = myUnit.x;
               localPosZ = myUnit.z;
               initializedLocalPos = true;
@@ -892,22 +1056,20 @@ export const WallSniper3DCanvas = forwardRef<
           }
         }
 
-        // Handle phase transitions for sound & smooth 0.4s sniper transition
+        // Handle phase transitions
         if (prevPhase !== state.phase) {
           if (state.phase === 'REPOSITION') {
             lastCountdownSecond = 5;
             chaseYaw = 0;
+            targetChaseYaw = 0;
             wallSniper3DAudio.playPhaseTransition();
           } else if (state.phase === 'AIM_SHOOT') {
             _aimStartCamPos.copy(camera.position);
             _aimStartCamLook.copy(_camCurrentLook);
             aimStartFov = camera.fov;
             aimTransitionT = 0;
-            const active = state.soldiers[state.turnIndex];
-            if (active) {
-              aimWorldX = THREE.MathUtils.clamp(active.x * 0.45, -8.5, 8.5);
-              aimWorldY = 1.15;
-            }
+            aimYaw = 0;
+            aimPitch = 0;
             wallSniper3DAudio.playPhaseTransition();
           } else if (state.phase === 'MATCH_OVER') {
             if (state.winnerTeam === viewerTeam) {
@@ -919,27 +1081,28 @@ export const WallSniper3DCanvas = forwardRef<
           prevPhase = state.phase;
         }
 
-        // If AI takeover just granted aim control mid-AIM_SHOOT, play smooth 0.4s zoom-in
+        // Smooth 0.4s zoom-in if AI takeover granted control mid-AIM_SHOOT
         if (!prevCanAim && canAim && state.phase === 'AIM_SHOOT') {
           _aimStartCamPos.copy(camera.position);
           _aimStartCamLook.copy(_camCurrentLook);
           aimStartFov = camera.fov;
           aimTransitionT = 0;
-          const active = state.soldiers[state.turnIndex];
-          if (active) {
-            aimWorldX = THREE.MathUtils.clamp(active.x * 0.45, -8.5, 8.5);
-            aimWorldY = 1.15;
-          }
+          aimYaw = 0;
+          aimPitch = 0;
         }
         prevCanAim = canAim;
 
-        // Detect new authoritative shot event from Host
-        if (state.lastShotEvent && state.lastShotEvent.seq > lastProcessedShotSeq) {
+        // Detect authoritative shot event from Host
+        if (
+          state.lastShotEvent &&
+          state.lastShotEvent.seq > lastProcessedShotSeq
+        ) {
           const ev = state.lastShotEvent;
           lastProcessedShotSeq = ev.seq;
 
           const shooter = state.soldiers.find((s) => s.id === ev.shooterId);
-          const shooterTeam: TeamId = shooter?.team ?? (ev.shooterId.startsWith('A') ? 'A' : 'B');
+          const shooterTeam: TeamId =
+            shooter?.team ?? (ev.shooterId.startsWith('A') ? 'A' : 'B');
           const shooterRig = soldierRigs.get(ev.shooterId);
           const startPos = shooterRig
             ? (() => {
@@ -949,30 +1112,56 @@ export const WallSniper3DCanvas = forwardRef<
             : new THREE.Vector3(ev.startPos.x, ev.startPos.y, ev.startPos.z);
 
           if (shooterTeam !== viewerTeam) {
-            startPos.y = Math.max(startPos.y, 1.9);
+            startPos.y = Math.max(startPos.y, 1.85);
           }
 
-          const endPos = new THREE.Vector3(ev.endPos.x, ev.endPos.y, ev.endPos.z);
+          const endPos = new THREE.Vector3(
+            ev.endPos.x,
+            ev.endPos.y,
+            ev.endPos.z
+          );
           wallSniper3DAudio.playGunshot();
 
+          muzzleFlashMesh.position.copy(startPos);
+          muzzleFlashMesh.scale.setScalar(1);
+          muzzleFlashMesh.visible = true;
           muzzleFlashLight.position.copy(startPos);
-          muzzleFlashLight.intensity = 6;
-          muzzleFlashTimer = 0.09;
+          muzzleFlashLight.intensity = 10;
+          muzzleFlashTimer = 0.095;
           if (shooterTeam === viewerTeam) {
-            recoilAmount = 1.0;
+            recoilPitch = 0.048;
+            recoilBack = 0.22;
           }
 
-          const tracerGeo = new THREE.CylinderGeometry(0.032, 0.032, 1.35, 6);
-          tracerGeo.rotateX(Math.PI / 2);
-          const tracerMat = new THREE.MeshBasicMaterial({
-            color: shooterTeam === 'A' ? 0x22d3ee : 0xe879f9,
+          const tracerGroup = new THREE.Group();
+          const coreGeo = new THREE.CylinderGeometry(0.025, 0.025, 1.45, 8);
+          coreGeo.rotateX(Math.PI / 2);
+          const coreMat = new THREE.MeshBasicMaterial({
+            color: '#ffe596',
+            transparent: true,
+            opacity: 0.98,
+            blending: THREE.AdditiveBlending,
           });
-          const tracerMesh = new THREE.Mesh(tracerGeo, tracerMat);
-          tracerMesh.position.copy(startPos);
-          tracerMesh.lookAt(endPos);
-          scene.add(tracerMesh);
+          tracerGroup.add(new THREE.Mesh(coreGeo, coreMat));
 
-          const hitBrickMesh = ev.hitBrickId ? brickMeshById.get(ev.hitBrickId) ?? null : null;
+          const haloGeo = new THREE.CylinderGeometry(0.075, 0.075, 1.65, 8);
+          haloGeo.rotateX(Math.PI / 2);
+          const haloMat = new THREE.MeshBasicMaterial({
+            color: shooterTeam === 'A' ? '#38bdf8' : '#c084fc',
+            transparent: true,
+            opacity: 0.48,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+          });
+          tracerGroup.add(new THREE.Mesh(haloGeo, haloMat));
+
+          tracerGroup.position.copy(startPos);
+          tracerGroup.lookAt(endPos);
+          scene.add(tracerGroup);
+
+          const hitBrickMesh = ev.hitBrickId
+            ? brickMeshById.get(ev.hitBrickId) ?? null
+            : null;
 
           activeBullets.push({
             shooterId: ev.shooterId,
@@ -986,7 +1175,7 @@ export const WallSniper3DCanvas = forwardRef<
             hitSoldierId: ev.hitSoldierId,
             hitSoldierNewHp: ev.hitSoldierNewHp,
             eliminated: ev.eliminated,
-            tracerMesh,
+            tracerGroup,
           });
         }
 
@@ -996,23 +1185,50 @@ export const WallSniper3DCanvas = forwardRef<
         arenaEnv.updateDust(dt);
 
         if (muzzleFlashTimer > 0) {
-          muzzleFlashTimer -= dt;
+          muzzleFlashTimer = Math.max(0, muzzleFlashTimer - dt);
           if (muzzleFlashTimer <= 0) {
+            muzzleFlashMesh.visible = false;
             muzzleFlashLight.intensity = 0;
+          } else {
+            const t = muzzleFlashTimer / 0.095;
+            muzzleFlashMesh.scale.setScalar(0.5 + t * 1.1);
+            muzzleFlashLight.intensity = 10 * t;
           }
         }
-        recoilAmount = THREE.MathUtils.damp(recoilAmount, 0, 12, dt);
+        recoilPitch = THREE.MathUtils.lerp(recoilPitch, 0, 0.15);
+        recoilBack = THREE.MathUtils.lerp(recoilBack, 0, 0.15);
 
-        // Update footstep dust puffs
+        // Update dust puffs
         for (let i = dustPuffs.length - 1; i >= 0; i--) {
           const p = dustPuffs[i];
           p.life -= dt;
+          const t = Math.min(1, 1 - p.life / p.maxLife);
           p.mesh.position.addScaledVector(p.vel, dt);
-          const s = Math.max(0.01, (p.life / p.maxLife) * 1.15);
-          p.mesh.scale.setScalar(s);
+          p.vel.multiplyScalar(0.95);
+          p.mesh.scale.setScalar(
+            THREE.MathUtils.lerp(p.startScale, p.endScale, t)
+          );
+          (p.mesh.material as THREE.MeshBasicMaterial).opacity =
+            p.startOpacity * (1 - t);
           if (p.life <= 0) {
             scene.remove(p.mesh);
+            (p.mesh.material as THREE.Material).dispose();
             dustPuffs.splice(i, 1);
+          }
+        }
+
+        // Update spark particles
+        for (let i = sparkPool.length - 1; i >= 0; i--) {
+          const sp = sparkPool[i];
+          sp.life -= dt;
+          const t = Math.min(1, 1 - sp.life / sp.maxLife);
+          sp.vel.y -= 12 * dt;
+          sp.mesh.position.addScaledVector(sp.vel, dt);
+          (sp.mesh.material as THREE.MeshBasicMaterial).opacity = 1 - t;
+          if (sp.life <= 0) {
+            scene.remove(sp.mesh);
+            (sp.mesh.material as THREE.Material).dispose();
+            sparkPool.splice(i, 1);
           }
         }
 
@@ -1020,21 +1236,18 @@ export const WallSniper3DCanvas = forwardRef<
         for (let i = debrisList.length - 1; i >= 0; i--) {
           const d = debrisList[i];
           d.life -= dt;
-          d.vel.y -= 18 * dt;
+          d.vel.y -= 16.5 * dt;
           d.mesh.position.addScaledVector(d.vel, dt);
           d.mesh.rotation.x += d.rotVel.x * dt;
           d.mesh.rotation.y += d.rotVel.y * dt;
           d.mesh.rotation.z += d.rotVel.z * dt;
 
-          if (d.mesh.position.y < 0.1) {
-            d.mesh.position.y = 0.1;
-            d.vel.y = Math.abs(d.vel.y) * 0.28;
-            d.vel.x *= 0.65;
-            d.vel.z *= 0.65;
+          if (d.mesh.position.y < 0.08) {
+            d.mesh.position.y = 0.08;
+            d.vel.y = Math.abs(d.vel.y) * 0.32;
+            d.vel.x *= 0.68;
+            d.vel.z *= 0.68;
             d.rotVel.multiplyScalar(0.5);
-          }
-          if (d.life < 0.45) {
-            d.mesh.scale.setScalar(Math.max(0.01, (d.life / 0.45) * 0.8));
           }
           if (d.life <= 0) {
             scene.remove(d.mesh);
@@ -1046,41 +1259,52 @@ export const WallSniper3DCanvas = forwardRef<
         for (let i = activeBullets.length - 1; i >= 0; i--) {
           const b = activeBullets[i];
           b.progress = Math.min(1, b.progress + dt / b.duration);
-          b.tracerMesh.position.lerpVectors(b.startPos, b.endPos, b.progress);
+          b.tracerGroup.position.lerpVectors(b.startPos, b.endPos, b.progress);
 
           if (b.progress >= 1) {
-            scene.remove(b.tracerMesh);
-            b.tracerMesh.geometry.dispose();
-            (b.tracerMesh.material as THREE.Material).dispose();
+            scene.remove(b.tracerGroup);
+            b.tracerGroup.traverse((obj) => {
+              if (obj instanceof THREE.Mesh) {
+                obj.geometry.dispose();
+                (obj.material as THREE.Material).dispose();
+              }
+            });
 
             if (b.hitBrickMesh) {
               b.hitBrickMesh.visible = false;
               b.hitBrickMesh.getWorldPosition(_v2);
-              spawnBrickDebris(_v2);
+              const hitRow = Number(b.hitBrickMesh.userData.row ?? 0);
+              spawnBrickShatter(_v2, hitRow === 1);
               wallSniper3DAudio.playBrickShatter();
             }
 
             if (b.hitSoldierId) {
               const hitRig = soldierRigs.get(b.hitSoldierId);
-              const hitUnit = state.soldiers.find((s) => s.id === b.hitSoldierId);
+              const hitUnit = state.soldiers.find(
+                (s) => s.id === b.hitSoldierId
+              );
               if (hitRig) {
                 hitRig.knockbackAmount = 1.0;
-                hitRig.hitFlashTimer = 0.4;
+                hitRig.hitFlashTimer = 0.42;
               }
               const markerPos = new THREE.Vector3(
                 hitUnit?.x ?? b.endPos.x,
                 1.75,
                 hitUnit?.z ?? b.endPos.z
               );
+              spawnHitImpact(markerPos, hitUnit?.team === 'A');
+
               if (b.eliminated) {
                 wallSniper3DAudio.playElimination();
                 worldHitMarkers.push({
                   id: nextMarkerId++,
                   worldPos: markerPos,
                   text: '☠️ ELIMINATED',
-                  subtext: hitUnit?.shortTag,
+                  subtext: b.hitBrickMesh
+                    ? '💥 DIRECT HIT! -1 HP'
+                    : hitUnit?.shortTag,
                   tone: 'eliminated',
-                  life: 1.5,
+                  life: 1.45,
                 });
               } else {
                 wallSniper3DAudio.playDirectHit();
@@ -1088,19 +1312,22 @@ export const WallSniper3DCanvas = forwardRef<
                   id: nextMarkerId++,
                   worldPos: markerPos,
                   text: '💥 DIRECT HIT!',
-                  subtext: '-1 HP',
+                  subtext: b.hitBrickMesh ? 'BRICK PIERCED! -1 HP' : '-1 HP',
                   tone: 'hit',
-                  life: 1.35,
+                  life: 1.3,
                 });
               }
             } else if (b.hitBrickMesh) {
               worldHitMarkers.push({
                 id: nextMarkerId++,
-                worldPos: b.endPos.clone().add(new THREE.Vector3(0, 0.35, 0)),
+                worldPos: b.endPos.clone().add(new THREE.Vector3(0, 0.45, 0)),
                 text: '🧱 WALL BREACHED',
                 tone: 'breach',
                 life: 1.15,
               });
+            } else {
+              wallSniper3DAudio.playRicochet();
+              addScorchDecal(b.endPos.x, b.endPos.z);
             }
 
             activeBullets.splice(i, 1);
@@ -1108,15 +1335,15 @@ export const WallSniper3DCanvas = forwardRef<
           }
         }
 
-        // Smooth free-look yaw during move phase
-        actualChaseYaw = THREE.MathUtils.damp(
-          actualChaseYaw,
-          state.phase === 'REPOSITION' ? chaseYaw : 0,
-          9,
-          dt
+        // Smooth 360-degree free-look yaw during move phase
+        const yawAlpha = 1 - Math.pow(1 - 0.2, dt * 60);
+        chaseYaw = THREE.MathUtils.lerp(
+          chaseYaw,
+          state.phase === 'REPOSITION' ? targetChaseYaw : 0,
+          yawAlpha
         );
 
-        // Local player movement during REPOSITION phase (camera-relative)
+        // Local player movement during REPOSITION phase (aligned with chaseYaw heading)
         if (state.phase === 'REPOSITION') {
           const sec = Math.ceil(state.repositionRemainingMs / 1000);
           if (sec > 0 && sec < lastCountdownSecond && sec <= 3) {
@@ -1127,80 +1354,78 @@ export const WallSniper3DCanvas = forwardRef<
           if (myUnitId) {
             const mySoldier = state.soldiers.find((s) => s.id === myUnitId);
             if (mySoldier && mySoldier.hp > 0) {
-              let inputX = joyX;
-              let inputY = joyY;
-              if (keysDown.has('KeyA') || keysDown.has('ArrowLeft')) inputX -= 1;
-              if (keysDown.has('KeyD') || keysDown.has('ArrowRight')) inputX += 1;
-              if (keysDown.has('KeyW') || keysDown.has('ArrowUp')) inputY -= 1;
-              if (keysDown.has('KeyS') || keysDown.has('ArrowDown')) inputY += 1;
+              let inX = joyX;
+              let inY = joyY;
+              if (keysDown.has('KeyA') || keysDown.has('ArrowLeft')) inX -= 1;
+              if (keysDown.has('KeyD') || keysDown.has('ArrowRight')) inX += 1;
+              if (keysDown.has('KeyW') || keysDown.has('ArrowUp')) inY -= 1;
+              if (keysDown.has('KeyS') || keysDown.has('ArrowDown')) inY += 1;
 
-              const mag = Math.hypot(inputX, inputY);
-              if (mag > 1) {
-                inputX /= mag;
-                inputY /= mag;
-              }
+              const mag = Math.hypot(inX, inY);
+              if (mag > 0.05) {
+                const nx = mag > 1 ? inX / mag : inX;
+                const ny = mag > 1 ? inY / mag : inY;
+                const cosY = Math.cos(chaseYaw);
+                const sinY = Math.sin(chaseYaw);
 
-              // Mirror forward/right vectors for Team B (camera faces +Z) vs Team A (camera faces -Z)
-              const fwdX =
-                viewerTeam === 'A'
-                  ? -Math.sin(actualChaseYaw)
-                  : Math.sin(actualChaseYaw);
-              const fwdZ =
-                viewerTeam === 'A'
-                  ? -Math.cos(actualChaseYaw)
-                  : Math.cos(actualChaseYaw);
-              const rightX =
-                viewerTeam === 'A'
-                  ? Math.cos(actualChaseYaw)
-                  : -Math.cos(actualChaseYaw);
-              const rightZ =
-                viewerTeam === 'A'
-                  ? -Math.sin(actualChaseYaw)
-                  : Math.sin(actualChaseYaw);
+                // Camera-relative world movement for Team A (-Z forward) vs Team B (+Z forward)
+                const worldMoveX =
+                  viewerTeam === 'A'
+                    ? nx * cosY + ny * sinY
+                    : -nx * cosY - ny * sinY;
+                const worldMoveZ =
+                  viewerTeam === 'A'
+                    ? -nx * sinY + ny * cosY
+                    : nx * sinY - ny * cosY;
 
-              const moveX = inputX * rightX + -inputY * fwdX;
-              const moveZ = inputX * rightZ + -inputY * fwdZ;
+                const speed = 6.2;
+                const zMin =
+                  viewerTeam === 'A' ? PLAYER_ZONE_Z_MIN : ENEMY_ZONE_Z_MIN;
+                const zMax =
+                  viewerTeam === 'A' ? PLAYER_ZONE_Z_MAX : ENEMY_ZONE_Z_MAX;
 
-              const speed = 5.8;
-              const zMin =
-                viewerTeam === 'A' ? PLAYER_ZONE_Z_MIN : ENEMY_ZONE_Z_MIN;
-              const zMax =
-                viewerTeam === 'A' ? PLAYER_ZONE_Z_MAX : ENEMY_ZONE_Z_MAX;
+                localPosX = THREE.MathUtils.clamp(
+                  localPosX + worldMoveX * speed * dt,
+                  -COVER_ZONE_HALF_X,
+                  COVER_ZONE_HALF_X
+                );
+                localPosZ = THREE.MathUtils.clamp(
+                  localPosZ + worldMoveZ * speed * dt,
+                  zMin,
+                  zMax
+                );
 
-              localPosX = THREE.MathUtils.clamp(
-                localPosX + moveX * speed * dt,
-                -COVER_ZONE_HALF_X,
-                COVER_ZONE_HALF_X
-              );
-              localPosZ = THREE.MathUtils.clamp(
-                localPosZ + moveZ * speed * dt,
-                zMin,
-                zMax
-              );
+                // Prevent overlapping living teammate
+                const ally = state.soldiers.find(
+                  (s) =>
+                    s.team === viewerTeam && s.id !== myUnitId && s.hp > 0
+                );
+                if (ally) {
+                  const allyPos = smoothPosMap.get(ally.id);
+                  const ax = allyPos?.x ?? ally.x;
+                  const az = allyPos?.z ?? ally.z;
+                  const dx = localPosX - ax;
+                  const dz = localPosZ - az;
+                  const d = Math.hypot(dx, dz);
+                  if (d > 0.001 && d < 1.1) {
+                    const push = (1.1 - d) * 0.5;
+                    localPosX = THREE.MathUtils.clamp(
+                      localPosX + (dx / d) * push,
+                      -COVER_ZONE_HALF_X,
+                      COVER_ZONE_HALF_X
+                    );
+                    localPosZ = THREE.MathUtils.clamp(
+                      localPosZ + (dz / d) * push,
+                      zMin,
+                      zMax
+                    );
+                  }
+                }
 
-              // Avoid overlapping living teammate
-              const ally = state.soldiers.find(
-                (s) => s.team === viewerTeam && s.id !== myUnitId && s.hp > 0
-              );
-              if (ally) {
-                const allyPos = smoothPosMap.get(ally.id);
-                const ax = allyPos?.x ?? ally.x;
-                const az = allyPos?.z ?? ally.z;
-                const dx = localPosX - ax;
-                const dz = localPosZ - az;
-                const d = Math.hypot(dx, dz);
-                if (d > 0.001 && d < 1.1) {
-                  const push = (1.1 - d) * 0.5;
-                  localPosX = THREE.MathUtils.clamp(
-                    localPosX + (dx / d) * push,
-                    -COVER_ZONE_HALF_X,
-                    COVER_ZONE_HALF_X
-                  );
-                  localPosZ = THREE.MathUtils.clamp(
-                    localPosZ + (dz / d) * push,
-                    zMin,
-                    zMax
-                  );
+                footstepAccum += dt;
+                if (footstepAccum > 0.24) {
+                  footstepAccum = 0;
+                  spawnFootstepDust(localPosX, localPosZ);
                 }
               }
 
@@ -1218,7 +1443,7 @@ export const WallSniper3DCanvas = forwardRef<
           }
         }
 
-        // Update Soldier 3D Animation Rigs + smooth network interpolation + FoW
+        // Update Soldier Rigs + smooth network interpolation + Line-of-Sight Fog of War
         const activeIds = new Set(state.soldiers.map((s) => s.id));
         const oppWall = viewerTeam === 'A' ? wallB : wallA;
         const ownWall = viewerTeam === 'A' ? wallA : wallB;
@@ -1227,7 +1452,6 @@ export const WallSniper3DCanvas = forwardRef<
           const rig = soldierRigs.get(id)!;
           if (!activeIds.has(id)) {
             rig.root.visible = false;
-            return;
           }
         });
 
@@ -1266,7 +1490,7 @@ export const WallSniper3DCanvas = forwardRef<
           rig.root.position.set(curr.x, 0, curr.z);
           rig.root.rotation.y = s.team === 'A' ? Math.PI : 0;
 
-          // Strict Line-of-Sight Fog of War: hide opposing team behind intact bricks
+          // Strict Line-of-Sight Fog of War
           if (s.team !== viewerTeam) {
             rig.root.visible =
               state.phase === 'MATCH_OVER'
@@ -1279,16 +1503,19 @@ export const WallSniper3DCanvas = forwardRef<
             rig.root.visible = true;
           }
 
-          // Ground cover ring beneath local soldier (or active team anchor)
+          // Ground cover ring beneath local soldier
           if (s.id === myUnitId) {
             const covered = computeColumnCover(ownWall, curr.x);
             rig.coverRingMesh.visible = s.hp > 0;
             if (covered) {
-              rig.coverRingMaterial.color.setHex(0x22d3ee);
-              rig.coverRingMaterial.opacity = 0.82;
+              rig.coverRingMaterial.color.setHex(
+                viewerTeam === 'A' ? 0x22d3ee : 0xc084fc
+              );
+              rig.coverRingMaterial.opacity = 0.84;
             } else {
-              rig.coverRingMaterial.color.setHex(0xf97316);
-              rig.coverRingMaterial.opacity = 0.65 + Math.sin(elapsed * 10) * 0.28;
+              rig.coverRingMaterial.color.setHex(0xf59e0b);
+              rig.coverRingMaterial.opacity =
+                0.65 + Math.sin(elapsed * 10) * 0.25;
             }
           } else {
             rig.coverRingMesh.visible = false;
@@ -1341,7 +1568,7 @@ export const WallSniper3DCanvas = forwardRef<
             rig.visorMaterial.emissive.setHex(
               s.team === 'A' ? 0x22d3ee : 0xc084fc
             );
-            rig.visorMaterial.emissiveIntensity = 1.35;
+            rig.visorMaterial.emissiveIntensity = 1.45;
           }
 
           if (isMoving) {
@@ -1349,7 +1576,7 @@ export const WallSniper3DCanvas = forwardRef<
             rig.stridePhase += dt * 11.5;
             const nextSin = Math.sin(rig.stridePhase);
             if ((prevSin < 0 && nextSin >= 0) || (prevSin > 0 && nextSin <= 0)) {
-              if (rig.root.visible) {
+              if (rig.root.visible && s.id !== myUnitId) {
                 spawnFootstepDust(curr.x, curr.z);
               }
             }
@@ -1362,7 +1589,7 @@ export const WallSniper3DCanvas = forwardRef<
               (dxMoved / Math.max(0.001, dt)) * (s.team === 'A' ? -1 : 1);
             rig.upperBodyGroup.rotation.x = THREE.MathUtils.damp(
               rig.upperBodyGroup.rotation.x,
-              0.16,
+              0.14,
               10,
               dt
             );
@@ -1407,41 +1634,7 @@ export const WallSniper3DCanvas = forwardRef<
           }
         });
 
-        // Update 3D Laser Crosshair when local human is aiming
-        const showHumanLaser =
-          state.phase === 'AIM_SHOOT' &&
-          canAim &&
-          activeShooter &&
-          activeShooter.hp > 0;
-
-        if (showHumanLaser) {
-          const rig = soldierRigs.get(activeShooter.id)!;
-          rig.muzzleAnchor.getWorldPosition(_v1);
-          const aimHit = getHumanAimPoint(activeShooter);
-          const laserColor = activeShooter.team === 'A' ? 0x22d3ee : 0xc084fc;
-          laserMat.color.setHex(laserColor);
-          reticleDotMat.color.setHex(laserColor);
-          reticleRingMat.color.setHex(laserColor);
-
-          const posAttr = laserGeo.getAttribute(
-            'position'
-          ) as THREE.BufferAttribute;
-          posAttr.setXYZ(0, _v1.x, _v1.y, _v1.z);
-          posAttr.setXYZ(1, aimHit.x, aimHit.y, aimHit.z);
-          posAttr.needsUpdate = true;
-
-          laserLine.visible = true;
-          reticleGroup.visible = true;
-          const nOff = activeShooter.team === 'A' ? 0.08 : -0.08;
-          reticleGroup.position.copy(aimHit).add(new THREE.Vector3(0, 0, nOff));
-          reticleGroup.lookAt(camera.position);
-          reticleRing.scale.setScalar(1 + Math.sin(elapsed * 8) * 0.1);
-        } else {
-          laserLine.visible = false;
-          reticleGroup.visible = false;
-        }
-
-        // Camera Choreography (Perspective matches viewerTeam 'A' or 'B')
+        // Camera Choreography (Wide Move Chase + 360 Orbit, Elevated Zero-Block Sniper Aim, Auto-FOV)
         const anchorSoldier =
           (myUnitId
             ? state.soldiers.find((s) => s.id === myUnitId && s.hp > 0)
@@ -1455,141 +1648,160 @@ export const WallSniper3DCanvas = forwardRef<
               x: anchorSoldier.x,
               z: anchorSoldier.z,
             }
-          : { x: 0, z: viewerTeam === 'A' ? 10.2 : -10.2 };
+          : { x: 0, z: viewerTeam === 'A' ? 12.8 : -12.8 };
 
-        let targetFov = 54;
+        const portraitBoost =
+          camera.aspect < 1
+            ? THREE.MathUtils.clamp((1 - camera.aspect) * 26, 0, 18)
+            : 0;
+        let targetFov = 58 + portraitBoost;
         const zSign = viewerTeam === 'A' ? 1 : -1;
+        const camAlpha = 1 - Math.pow(1 - 0.12, dt * 60);
+
+        const active = state.soldiers[state.turnIndex];
+        const isFriendlyTurn = Boolean(active && active.team === viewerTeam);
+        const isLocalSniperTurn = Boolean(
+          (state.phase === 'AIM_SHOOT' || state.phase === 'BULLET_FLIGHT') &&
+            isFriendlyTurn &&
+            (canAim || state.phase === 'BULLET_FLIGHT')
+        );
+
+        // Turn viewer's own top wall row translucent (opacity 0.25) during local sniper aim
+        wallA.setTopRowTranslucent(viewerTeam === 'A' && isLocalSniperTurn);
+        wallB.setTopRowTranslucent(viewerTeam === 'B' && isLocalSniperTurn);
 
         if (state.phase === 'REPOSITION') {
+          const sinY = Math.sin(chaseYaw);
+          const cosY = Math.cos(chaseYaw);
           if (viewerTeam === 'A') {
-            const offsetX = 6.5 * Math.sin(actualChaseYaw);
-            const offsetZ = 6.5 * Math.cos(actualChaseYaw);
             _camTargetPos.set(
-              THREE.MathUtils.clamp(anchorPos.x + offsetX, -12.2, 12.2),
-              4.2,
-              THREE.MathUtils.clamp(
-                anchorPos.z + offsetZ,
-                PLAYER_WALL_Z + 1.4,
-                20.5
-              )
+              THREE.MathUtils.clamp(anchorPos.x + 7.5 * sinY, -14.5, 14.5),
+              5.2,
+              THREE.MathUtils.clamp(anchorPos.z + 7.5 * cosY, 2.5, 24.5)
             );
             _camTargetLook.set(
-              THREE.MathUtils.clamp(
-                anchorPos.x - Math.sin(actualChaseYaw) * 10.5,
-                -13,
-                13
-              ),
-              1.25,
-              THREE.MathUtils.clamp(
-                anchorPos.z - Math.cos(actualChaseYaw) * 11.5,
-                -12,
-                6
-              )
+              THREE.MathUtils.clamp(anchorPos.x - 6.0 * sinY, -14.5, 14.5),
+              1.0,
+              THREE.MathUtils.clamp(anchorPos.z - 6.0 * cosY, -14.0, 22.0)
             );
           } else {
-            const offsetX = -6.5 * Math.sin(actualChaseYaw);
-            const offsetZ = -6.5 * Math.cos(actualChaseYaw);
             _camTargetPos.set(
-              THREE.MathUtils.clamp(anchorPos.x + offsetX, -12.2, 12.2),
-              4.2,
-              THREE.MathUtils.clamp(
-                anchorPos.z + offsetZ,
-                -20.5,
-                ENEMY_WALL_Z - 1.4
-              )
+              THREE.MathUtils.clamp(anchorPos.x - 7.5 * sinY, -14.5, 14.5),
+              5.2,
+              THREE.MathUtils.clamp(anchorPos.z - 7.5 * cosY, -24.5, -2.5)
             );
             _camTargetLook.set(
-              THREE.MathUtils.clamp(
-                anchorPos.x + Math.sin(actualChaseYaw) * 10.5,
-                -13,
-                13
-              ),
-              1.25,
-              THREE.MathUtils.clamp(
-                anchorPos.z + Math.cos(actualChaseYaw) * 11.5,
-                -6,
-                12
-              )
+              THREE.MathUtils.clamp(anchorPos.x + 6.0 * sinY, -14.5, 14.5),
+              1.0,
+              THREE.MathUtils.clamp(anchorPos.z + 6.0 * cosY, -22.0, 14.0)
             );
           }
-          targetFov = 58;
+          targetFov = 58 + portraitBoost;
+          camera.position.lerp(_camTargetPos, camAlpha);
+          _camCurrentLook.lerp(_camTargetLook, camAlpha);
+          camera.lookAt(_camCurrentLook);
+        } else if (isLocalSniperTurn && active) {
+          const activePos = smoothPosMap.get(active.id) ?? {
+            x: active.x,
+            z: active.z,
+          };
+          const oppWallZ = viewerTeam === 'A' ? ENEMY_WALL_Z : PLAYER_WALL_Z;
+          const shoulderX = THREE.MathUtils.clamp(
+            activePos.x + (viewerTeam === 'A' ? 0.34 : -0.34),
+            -COVER_ZONE_HALF_X,
+            COVER_ZONE_HALF_X
+          );
+          const shoulderY = 3.6;
+          const shoulderZ =
+            viewerTeam === 'A'
+              ? THREE.MathUtils.clamp(
+                  activePos.z - 0.8,
+                  PLAYER_WALL_Z + 0.95,
+                  PLAYER_ZONE_Z_MAX
+                ) + recoilBack
+              : THREE.MathUtils.clamp(
+                  activePos.z + 0.8,
+                  ENEMY_ZONE_Z_MIN,
+                  ENEMY_WALL_Z - 0.95
+                ) - recoilBack;
 
-          const chaseAlpha = 1 - Math.pow(1 - 0.12, dt * 60);
-          camera.position.lerp(_camTargetPos, chaseAlpha);
-          _camCurrentLook.lerp(_camTargetLook, chaseAlpha);
+          const basePitch = Math.atan2(
+            1.35 - shoulderY,
+            Math.abs(shoulderZ - oppWallZ)
+          );
+          const swayScale = zoomedRef.current ? 0.0022 : 0.0034;
+          const swayYaw = Math.cos(elapsed * 1.15) * swayScale;
+          const swayPitch = Math.sin(elapsed * 1.65) * swayScale;
+
+          const yaw = aimYaw + swayYaw;
+          const pitch = basePitch + aimPitch + swayPitch + recoilPitch;
+          const lookDist = Math.max(12, Math.abs(shoulderZ - oppWallZ));
+
+          _camTargetPos.set(shoulderX, shoulderY, shoulderZ);
+          if (viewerTeam === 'A') {
+            _camTargetLook.set(
+              shoulderX - Math.sin(yaw) * Math.cos(pitch) * lookDist,
+              shoulderY + Math.sin(pitch) * lookDist,
+              shoulderZ - Math.cos(yaw) * Math.cos(pitch) * lookDist
+            );
+          } else {
+            _camTargetLook.set(
+              shoulderX + Math.sin(yaw) * Math.cos(pitch) * lookDist,
+              shoulderY + Math.sin(pitch) * lookDist,
+              shoulderZ + Math.cos(yaw) * Math.cos(pitch) * lookDist
+            );
+          }
+
+          targetFov = zoomedRef.current
+            ? 28 + portraitBoost * 0.45
+            : 54 + portraitBoost;
+
+          if (aimTransitionT < 1) {
+            aimTransitionT = Math.min(1, aimTransitionT + dt / 0.4);
+            const ease =
+              aimTransitionT * aimTransitionT * (3 - 2 * aimTransitionT);
+            camera.position.lerpVectors(_aimStartCamPos, _camTargetPos, ease);
+            _camCurrentLook.lerpVectors(
+              _aimStartCamLook,
+              _camTargetLook,
+              ease
+            );
+            camera.fov = THREE.MathUtils.lerp(aimStartFov, targetFov, ease);
+            camera.updateProjectionMatrix();
+          } else {
+            const sniperAlpha = 1 - Math.exp(-14 * dt);
+            camera.position.lerp(_camTargetPos, sniperAlpha);
+            _camCurrentLook.lerp(_camTargetLook, sniperAlpha);
+          }
           camera.lookAt(_camCurrentLook);
         } else if (
           state.phase === 'AIM_SHOOT' ||
           state.phase === 'BULLET_FLIGHT'
         ) {
-          const active = state.soldiers[state.turnIndex];
-          const isFriendlyTurn = active && active.team === viewerTeam;
-          const activePos = active
-            ? smoothPosMap.get(active.id) ?? { x: active.x, z: active.z }
-            : anchorPos;
-
-          if (
-            isFriendlyTurn &&
-            (canAim || state.phase === 'BULLET_FLIGHT')
-          ) {
-            const oppWallZ = viewerTeam === 'A' ? ENEMY_WALL_Z : PLAYER_WALL_Z;
-            const shoulderX = viewerTeam === 'A' ? 0.44 : -0.44;
-            const camZ =
-              viewerTeam === 'A'
-                ? Math.min(activePos.z + 0.9, 10.1) + recoilAmount * 0.25
-                : Math.max(activePos.z - 0.9, -10.1) - recoilAmount * 0.25;
-
-            _camTargetPos.set(
-              THREE.MathUtils.clamp(activePos.x + shoulderX, -12.0, 12.0),
-              2.38 + recoilAmount * 0.16,
-              camZ
-            );
-            _camTargetLook.set(
-              aimWorldX * 0.72,
-              aimWorldY + recoilAmount * 0.28,
-              oppWallZ
-            );
-            targetFov = 42;
-
-            if (aimTransitionT < 1) {
-              aimTransitionT = Math.min(1, aimTransitionT + dt / 0.4);
-              const ease =
-                aimTransitionT * aimTransitionT * (3 - 2 * aimTransitionT);
-              camera.position.lerpVectors(_aimStartCamPos, _camTargetPos, ease);
-              _camCurrentLook.lerpVectors(
-                _aimStartCamLook,
-                _camTargetLook,
-                ease
-              );
-              camera.fov = THREE.MathUtils.lerp(aimStartFov, targetFov, ease);
-              camera.updateProjectionMatrix();
-            } else {
-              const sniperAlpha = 1 - Math.exp(-14 * dt);
-              camera.position.lerp(_camTargetPos, sniperAlpha);
-              _camCurrentLook.lerp(_camTargetLook, sniperAlpha);
-            }
-            camera.lookAt(_camCurrentLook);
-          } else {
-            _camTargetPos.set(
-              THREE.MathUtils.clamp(anchorPos.x * 0.45 + 1.8 * zSign, -12.0, 12.0),
-              4.1,
-              15.6 * zSign
-            );
-            _camTargetLook.set(0, 1.15, -1.5 * zSign);
-            targetFov = 54;
-            const alpha = 1 - Math.pow(1 - 0.12, dt * 60);
-            camera.position.lerp(_camTargetPos, alpha);
-            _camCurrentLook.lerp(_camTargetLook, alpha);
-            camera.lookAt(_camCurrentLook);
-          }
+          // Watching teammate or enemy aim
+          _camTargetPos.set(
+            THREE.MathUtils.clamp(anchorPos.x * 0.45, -8, 8),
+            6.2,
+            18.5 * zSign
+          );
+          _camTargetLook.set(
+            0,
+            1.35,
+            (viewerTeam === 'A' ? ENEMY_WALL_Z : PLAYER_WALL_Z) * 0.45
+          );
+          targetFov = 58 + portraitBoost;
+          camera.position.lerp(_camTargetPos, camAlpha);
+          _camCurrentLook.lerp(_camTargetLook, camAlpha);
+          camera.lookAt(_camCurrentLook);
         } else {
+          // MATCH_OVER wide overview
           _camTargetPos.set(
             Math.sin(elapsed * 0.35) * 6,
-            4.8,
-            14.5 * zSign
+            8.2,
+            19.5 * zSign
           );
-          _camTargetLook.set(0, 1.0, 0);
-          targetFov = 50;
+          _camTargetLook.set(0, 1.2, 0);
+          targetFov = 54 + portraitBoost;
           const alpha = 1 - Math.exp(-5 * dt);
           camera.position.lerp(_camTargetPos, alpha);
           _camCurrentLook.lerp(_camTargetLook, alpha);
@@ -1634,7 +1846,7 @@ export const WallSniper3DCanvas = forwardRef<
         renderer.render(scene, camera);
 
         if (isSoftwareGl) {
-          afterDraw(tick);
+          frameId = window.setTimeout(tick, 16);
         } else {
           frameId = requestAnimationFrame(tick);
         }
@@ -1652,6 +1864,8 @@ export const WallSniper3DCanvas = forwardRef<
         cancelAnimationFrame(frameId);
         clearTimeout(frameId);
         resizeObserver.disconnect();
+        window.removeEventListener('resize', handleResize);
+        window.removeEventListener('orientationchange', handleResize);
         window.removeEventListener('keydown', onKeyDown);
         window.removeEventListener('keyup', onKeyUp);
         renderer.domElement.removeEventListener('pointerdown', onPointerDown);
@@ -1668,32 +1882,34 @@ export const WallSniper3DCanvas = forwardRef<
         );
 
         activeBullets.forEach((b) => {
-          scene.remove(b.tracerMesh);
-          b.tracerMesh.geometry.dispose();
-          (b.tracerMesh.material as THREE.Material).dispose();
+          scene.remove(b.tracerGroup);
+          b.tracerGroup.traverse((obj) => {
+            if (obj instanceof THREE.Mesh) {
+              obj.geometry.dispose();
+              (obj.material as THREE.Material).dispose();
+            }
+          });
         });
 
         scene.traverse((obj) => {
-          if ((obj as THREE.Mesh).isMesh || (obj as THREE.Points).isPoints) {
-            const renderable = obj as THREE.Mesh | THREE.Points;
-            renderable.geometry.dispose();
-            if (Array.isArray(renderable.material)) {
-              renderable.material.forEach((m) => m.dispose());
+          if (obj instanceof THREE.Mesh || obj instanceof THREE.Points) {
+            obj.geometry?.dispose();
+            if (Array.isArray(obj.material)) {
+              obj.material.forEach((m) => m.dispose());
             } else {
-              renderable.material.dispose();
+              obj.material?.dispose();
             }
           }
         });
-        envTexture.dispose();
+
+        envRT.dispose();
         scene.environment = null;
         debrisGeo.dispose();
-        debrisMat.dispose();
-        footstepGeo.dispose();
-        footstepMat.dispose();
-        laserGeo.dispose();
-        laserMat.dispose();
-        reticleDotMat.dispose();
-        reticleRingMat.dispose();
+        brickDebrisMat.dispose();
+        concreteDebrisMat.dispose();
+        dustGeo.dispose();
+        sparkGeo.dispose();
+        scorchGeo.dispose();
         textures.dispose();
         renderer.dispose();
         if (renderer.domElement.parentElement === container) {
@@ -1703,7 +1919,7 @@ export const WallSniper3DCanvas = forwardRef<
     }, []);
 
     return (
-      <div className="relative h-full w-full overflow-hidden bg-[#090d16]">
+      <div className="relative h-full w-full overflow-hidden bg-[#20263a]">
         <div ref={mountRef} className="absolute inset-0" />
         {webglLost && (
           <div className="absolute inset-0 z-30 flex items-center justify-center bg-slate-950/95 p-6 text-center">
@@ -1712,7 +1928,8 @@ export const WallSniper3DCanvas = forwardRef<
                 3D Graphics Context Paused
               </p>
               <p className="mt-1 text-sm text-slate-300">
-                WebGL context was interrupted by your device. Switch tabs or tap Retry to restore.
+                WebGL context was interrupted by your device. Switch tabs or tap
+                Retry to restore.
               </p>
             </div>
           </div>

@@ -82,6 +82,39 @@ export interface CricketTeamPlayer extends TeamRosterPlayer {
   fours: number;
   sixes: number;
   outs: number;
+  bowlingBalls?: number;
+  runsConceded?: number;
+  wicketsTaken?: number;
+}
+
+export interface CricketPlayerMatchStats {
+  id: string;
+  name: string;
+  team: TeamId;
+  slotLabel: string;
+  isAI: boolean;
+  batting: {
+    runs: number;
+    balls: number;
+    fours: number;
+    sixes: number;
+    outs: number;
+  };
+  bowling: {
+    balls: number;
+    runsConceded: number;
+    wickets: number;
+  };
+}
+
+export interface CricketFinalScorecard {
+  innings1: InningsSummary | null;
+  innings2: InningsSummary | null;
+  superOver1: InningsSummary | null;
+  superOver2: InningsSummary | null;
+  players: CricketPlayerMatchStats[];
+  winnerSide: PlayerSide | 'TIE' | null;
+  winMarginText: string;
 }
 
 export interface BallLogEntry {
@@ -89,6 +122,8 @@ export interface BallLogEntry {
   innings: 1 | 2;
   isSuperOver: boolean;
   batterSide: PlayerSide;
+  batterId?: string;
+  bowlerId?: string;
   batterName?: string;
   bowlerName?: string;
   batterPick: HandNumber;
@@ -128,6 +163,7 @@ export interface TossState {
 
 export interface RevealState {
   ballNumber: number;
+  ballSeq?: number;
   hostPick: HandNumber;
   guestPick: HandNumber;
   batterSide: PlayerSide;
@@ -174,6 +210,8 @@ export interface MatchState {
   hostLocked: boolean;
   guestLocked: boolean;
   reveal: RevealState | null;
+  ballSeq?: number;
+  finalScorecard?: CricketFinalScorecard | null;
   winnerSide: PlayerSide | 'TIE' | null;
   winMarginText: string;
   hostRematchReady: boolean;

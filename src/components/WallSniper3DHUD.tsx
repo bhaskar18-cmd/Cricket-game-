@@ -5,6 +5,9 @@ import {
   Home,
   RotateCcw,
   Skull,
+  Smartphone,
+  Target,
+  ZoomIn,
 } from 'lucide-react';
 import {
   Sniper3DMatchState,
@@ -25,10 +28,14 @@ interface WallSniper3DHUDProps {
   localTeam: TeamId;
   canAimLocally: boolean;
   canSkipReposition: boolean;
+  zoomed: boolean;
+  isPortrait: boolean;
   askPending?: boolean;
   onJoystickChange: (x: number, y: number) => void;
+  onToggleZoom: () => void;
   onFireShot: () => void;
   onSkipReposition: () => void;
+  onRequestFullscreen: () => void;
   onAskForTurn?: () => void;
   onPlayAITurn?: () => void;
   onRematch: () => void;
@@ -77,10 +84,14 @@ export const WallSniper3DHUD: React.FC<WallSniper3DHUDProps> = ({
   localTeam,
   canAimLocally,
   canSkipReposition,
+  zoomed,
+  isPortrait,
   askPending = false,
   onJoystickChange,
+  onToggleZoom,
   onFireShot,
   onSkipReposition,
+  onRequestFullscreen,
   onAskForTurn,
   onPlayAITurn,
   onRematch,
@@ -99,7 +110,6 @@ export const WallSniper3DHUD: React.FC<WallSniper3DHUDProps> = ({
     Math.ceil(match.repositionRemainingMs / 1000)
   );
 
-  // Determine 2v2 TeamTurnBanner state for local team's active turn
   const is2v2 = match.teamMode === '2v2';
   const activeIsOwnTeam = Boolean(activeUnit && activeUnit.team === localTeam);
   const isMyTurn = Boolean(activeUnit && activeUnit.playerId === localPlayerId);
@@ -119,7 +129,6 @@ export const WallSniper3DHUD: React.FC<WallSniper3DHUDProps> = ({
     activeIsOwnTeam &&
     Boolean(activeUnit && activeUnit.isAI);
 
-  // Match summary stats for local team
   const myTeamUnits = match.soldiers.filter((u) => u.team === localTeam);
   const myTeamShots = myTeamUnits.reduce((acc, u) => acc + u.shotsFired, 0);
   const myTeamHits = myTeamUnits.reduce((acc, u) => acc + u.hits, 0);
@@ -137,23 +146,119 @@ export const WallSniper3DHUD: React.FC<WallSniper3DHUDProps> = ({
 
   return (
     <div className="pointer-events-none absolute inset-0 z-10 flex flex-col justify-between">
-      {/* Subtle Sniper Scope Vignette Overlay during local human aiming */}
+      {/* Optical Sniper Scope Vignette + Mil-Dot Crosshair during local aiming */}
       {canAimLocally && match.phase === 'AIM_SHOOT' && (
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-0 z-0"
-          style={{
-            background:
-              'radial-gradient(circle at 50% 48%, rgba(9,13,22,0) 36%, rgba(9,13,22,0.42) 72%, rgba(5,8,15,0.82) 100%)',
-          }}
         >
-          <div className="absolute inset-x-0 top-1/2 flex -translate-y-1/2 justify-between px-4 opacity-35">
-            <div className="h-[1px] w-6 bg-cyan-300" />
-            <div className="h-[1px] w-6 bg-cyan-300" />
-          </div>
-          <div className="absolute inset-y-0 left-1/2 flex -translate-x-1/2 flex-col justify-between py-14 opacity-35">
-            <div className="h-5 w-[1px] bg-cyan-300" />
-            <div className="h-5 w-[1px] bg-cyan-300" />
+          <div
+            className="absolute inset-0 transition-opacity duration-300"
+            style={{
+              background: zoomed
+                ? 'radial-gradient(circle at center, transparent 27%, rgba(3, 6, 12, 0.56) 54%, rgba(2, 4, 9, 0.92) 78%)'
+                : 'radial-gradient(circle at center, transparent 36%, rgba(4, 7, 14, 0.34) 68%, rgba(2, 4, 9, 0.74) 100%)',
+            }}
+          />
+
+          <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2">
+            <svg
+              width={zoomed ? 200 : 164}
+              height={zoomed ? 200 : 164}
+              viewBox="0 0 200 200"
+              className="overflow-visible transition-all duration-200"
+            >
+              <circle
+                cx="100"
+                cy="100"
+                r={zoomed ? 76 : 56}
+                fill="none"
+                stroke={
+                  telemetry.hasAimTarget
+                    ? '#ef4444'
+                    : telemetry.aimingAtEnemyWall
+                      ? '#22d3ee'
+                      : '#e2e8f0'
+                }
+                strokeWidth="1.2"
+                strokeOpacity={telemetry.hasAimTarget ? 0.95 : 0.45}
+                strokeDasharray="6 6"
+              />
+              <line
+                x1="16"
+                y1="100"
+                x2="86"
+                y2="100"
+                stroke="#e2e8f0"
+                strokeWidth="1.1"
+                strokeOpacity="0.72"
+              />
+              <line
+                x1="114"
+                y1="100"
+                x2="184"
+                y2="100"
+                stroke="#e2e8f0"
+                strokeWidth="1.1"
+                strokeOpacity="0.72"
+              />
+              <line
+                x1="100"
+                y1="16"
+                x2="100"
+                y2="86"
+                stroke="#e2e8f0"
+                strokeWidth="1.1"
+                strokeOpacity="0.72"
+              />
+              <line
+                x1="100"
+                y1="114"
+                x2="100"
+                y2="184"
+                stroke="#e2e8f0"
+                strokeWidth="1.1"
+                strokeOpacity="0.72"
+              />
+
+              {[-45, -30, -15, 15, 30, 45].map((off) => (
+                <React.Fragment key={off}>
+                  <circle
+                    cx={100 + off}
+                    cy="100"
+                    r="1.6"
+                    fill="#94a3b8"
+                    fillOpacity="0.85"
+                  />
+                  <circle
+                    cx="100"
+                    cy={100 + off}
+                    r="1.6"
+                    fill="#94a3b8"
+                    fillOpacity="0.85"
+                  />
+                </React.Fragment>
+              ))}
+
+              <circle
+                cx="100"
+                cy="100"
+                r={telemetry.hasAimTarget ? 3.2 : 2.2}
+                fill={
+                  telemetry.hasAimTarget
+                    ? '#ef4444'
+                    : telemetry.aimingAtEnemyWall
+                      ? '#22d3ee'
+                      : '#f8fafc'
+                }
+              />
+            </svg>
+            <div className="mt-1 text-center font-mono text-[10px] font-bold tracking-widest text-slate-300/90">
+              {zoomed ? 'OPTIC 2.0×' : 'OPTIC 1.0×'}
+              {telemetry.hasAimTarget && (
+                <span className="ml-2 text-red-400">TARGET LOCKED</span>
+              )}
+            </div>
           </div>
         </div>
       )}
@@ -188,7 +293,7 @@ export const WallSniper3DHUD: React.FC<WallSniper3DHUDProps> = ({
 
       {/* TOP TACTICAL HUD STACK */}
       <div className="relative z-10 flex flex-col gap-1.5 px-2.5 pt-2 sm:px-4">
-        {/* Squad Health + Active Turn Pill */}
+        {/* Squad Health + Active Turn / HIDE & MOVE 5s Countdown Pill */}
         <div className="mx-auto flex w-full max-w-4xl items-center justify-between gap-2 rounded-xl border border-cyan-500/25 bg-slate-950/88 px-3 py-1.5 shadow-lg">
           <div className="flex items-center gap-2.5 min-w-0">
             <span className="text-[10px] font-bold uppercase tracking-wider text-cyan-300 shrink-0">
@@ -202,16 +307,16 @@ export const WallSniper3DHUD: React.FC<WallSniper3DHUDProps> = ({
           </div>
 
           <span
-            className={`rounded-md px-2.5 py-0.5 font-mono text-[11px] font-bold sm:text-xs whitespace-nowrap ${
+            className={`rounded-full px-3 py-0.5 font-mono text-[11px] font-extrabold sm:text-xs whitespace-nowrap ${
               match.phase === 'REPOSITION'
-                ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/50'
+                ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/60'
                 : canAimLocally
                   ? 'bg-rose-500/20 text-rose-200 border border-rose-400/60'
                   : 'bg-purple-500/20 text-purple-200 border border-purple-400/50'
             }`}
           >
             {match.phase === 'REPOSITION'
-              ? `🏃 MOVE: ${repositionSeconds}s`
+              ? `🏃 HIDE & MOVE: ${repositionSeconds}s`
               : canAimLocally
                 ? '🎯 YOUR SHOT'
                 : `🎯 ${activeUnit?.shortTag ?? 'AI'} SHOT`}
@@ -229,7 +334,7 @@ export const WallSniper3DHUD: React.FC<WallSniper3DHUDProps> = ({
           </div>
         </div>
 
-        {/* Cover Status Badge + Top-Corner Mini-Radar Strip */}
+        {/* Cover Status Badge + Portrait Landscape Hint + Top-Corner Mini-Radar Strip */}
         {match.phase !== 'MATCH_OVER' && (
           <div className="mx-auto flex w-full max-w-4xl items-start justify-between gap-2">
             <div className="flex flex-col items-start gap-1.5">
@@ -244,6 +349,17 @@ export const WallSniper3DHUD: React.FC<WallSniper3DHUDProps> = ({
                   ? '🛡️ HIDDEN BEHIND BRICK'
                   : '⚠️ EXPOSED — WALL BROKEN!'}
               </div>
+
+              {isPortrait && (
+                <button
+                  type="button"
+                  onClick={onRequestFullscreen}
+                  className="pointer-events-auto flex items-center gap-1 rounded-full border border-slate-700/80 bg-slate-950/85 px-2.5 py-0.5 font-mono text-[10px] text-slate-300 cursor-pointer hover:border-cyan-400/60"
+                >
+                  <Smartphone className="h-3 w-3 text-cyan-400" />
+                  <span>Best played in Landscape</span>
+                </button>
+              )}
 
               {is2v2 && match.phase === 'AIM_SHOOT' && activeUnit && (
                 <div className="pointer-events-auto max-w-sm">
@@ -481,7 +597,7 @@ export const WallSniper3DHUD: React.FC<WallSniper3DHUDProps> = ({
                 className="flex min-h-[46px] items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-sm font-semibold text-slate-200 transition-colors hover:border-slate-500 hover:text-white cursor-pointer"
               >
                 <Home className="h-4 w-4" aria-hidden="true" />
-                <span>Lobby</span>
+                <span>Return to Lobby</span>
               </button>
             </div>
           </div>
@@ -492,13 +608,13 @@ export const WallSniper3DHUD: React.FC<WallSniper3DHUDProps> = ({
       {match.phase !== 'MATCH_OVER' && (
         <div className="relative z-10 mx-auto mb-3 flex w-[calc(100%-1.5rem)] max-w-4xl flex-col gap-2.5 sm:mb-4">
           <div className="flex items-end justify-between gap-3">
-            {/* Bottom-Left: Virtual Joystick (Phase 1) or Status Banner (Phase 2) */}
+            {/* Bottom-Left: Virtual Joystick (REPOSITION) or Status Banner */}
             <div className="flex items-end gap-3">
               {match.phase === 'REPOSITION' && (
                 <div className="pointer-events-auto flex flex-col items-start gap-1.5">
                   <VirtualJoystick onChange={onJoystickChange} />
                   <span className="rounded bg-slate-950/88 px-2 py-0.5 text-[11px] font-medium text-slate-300">
-                    Left: Move / WASD · Right: Look ±55°
+                    Left: Move / WASD · Right: Free Look 360°
                   </span>
                 </div>
               )}
@@ -513,8 +629,8 @@ export const WallSniper3DHUD: React.FC<WallSniper3DHUDProps> = ({
               )}
             </div>
 
-            {/* Bottom-Right: FIRE Button (Phase 2 Local Aiming) or Ready Skip (Phase 1) */}
-            <div className="flex items-end gap-2">
+            {/* Bottom-Right: 1x/2x Zoom + FIRE Button (AIM_SHOOT) or Skip Reposition */}
+            <div className="flex items-end gap-2.5">
               {match.phase === 'REPOSITION' && canSkipReposition && (
                 <button
                   type="button"
@@ -526,16 +642,29 @@ export const WallSniper3DHUD: React.FC<WallSniper3DHUDProps> = ({
               )}
 
               {canAimLocally && match.phase === 'AIM_SHOOT' && (
-                <button
-                  type="button"
-                  onClick={onFireShot}
-                  className="pointer-events-auto flex h-20 w-20 flex-col items-center justify-center rounded-full border-2 border-rose-300/80 bg-gradient-to-br from-rose-500 to-red-700 text-white shadow-[0_0_30px_rgba(244,63,94,0.7)] transition-transform hover:scale-105 active:scale-95 sm:h-24 sm:w-24 cursor-pointer"
-                >
-                  <Crosshair className="h-6 w-6 sm:h-7 sm:w-7" aria-hidden="true" />
-                  <span className="mt-0.5 font-display text-sm font-black tracking-wider sm:text-base">
-                    FIRE
-                  </span>
-                </button>
+                <div className="pointer-events-auto flex items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={onToggleZoom}
+                    className={`flex h-12 items-center gap-1 rounded-xl border-2 px-3.5 font-mono text-xs font-extrabold tracking-wider transition-all active:scale-95 sm:h-14 sm:px-4 sm:text-sm cursor-pointer ${
+                      zoomed
+                        ? 'border-cyan-300 bg-cyan-500/90 text-slate-950 shadow-[0_0_20px_rgba(34,211,238,0.5)]'
+                        : 'border-slate-500/80 bg-slate-950/85 text-slate-100 hover:border-cyan-400'
+                    }`}
+                  >
+                    <ZoomIn className="h-4 w-4" aria-hidden="true" />
+                    <span>{zoomed ? '2×' : '1×'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={onFireShot}
+                    className="flex h-14 w-24 items-center justify-center gap-1.5 rounded-xl border-2 border-red-300 bg-red-600/95 font-mono text-sm font-black tracking-widest text-white shadow-[0_0_28px_rgba(239,68,68,0.6)] transition-transform hover:bg-red-500 active:scale-95 sm:h-16 sm:w-28 sm:text-base cursor-pointer"
+                  >
+                    <Target className="h-5 w-5" aria-hidden="true" />
+                    <span>FIRE</span>
+                  </button>
+                </div>
               )}
             </div>
           </div>

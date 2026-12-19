@@ -13,7 +13,6 @@ import {
   WifiOff,
 } from 'lucide-react';
 import {
-  ActiveGame,
   ChatMessage,
   ConnectionStatus,
   PlayerSide,
@@ -43,7 +42,7 @@ import {
   getPlayerAtTurnSlot,
   hasHumanOnTeam,
 } from '../utils/teamUtils';
-import { GameSwitcherBar } from './GameSwitcherBar';
+import { LeaveLobbyModal } from './LeaveLobbyModal';
 import { TeamTurnBanner } from './TeamTurnBanner';
 
 export interface IncomingSoccerShot {
@@ -65,7 +64,6 @@ interface FlickSoccerArenaProps {
   onToggleMute: () => void;
   onReconnect: () => void;
   onExit: () => void;
-  onSwitchGame: (game: ActiveGame) => void;
   incomingShot: IncomingSoccerShot | null;
   onClearIncomingShot: () => void;
   onLocalShotFired: (shotId: number, puckIndex: number, vx: number, vy: number) => void;
@@ -108,7 +106,6 @@ export const FlickSoccerArena: React.FC<FlickSoccerArenaProps> = ({
   onToggleMute,
   onReconnect,
   onExit,
-  onSwitchGame,
   incomingShot,
   onClearIncomingShot,
   onLocalShotFired,
@@ -124,6 +121,7 @@ export const FlickSoccerArena: React.FC<FlickSoccerArenaProps> = ({
   onOpenChatDrawer,
 }) => {
   const [chatDraft, setChatDraft] = useState('');
+  const [showLeaveModal, setShowLeaveModal] = useState(false);
   const [turnSeconds, setTurnSeconds] = useState<number>(TURN_DURATION_SEC);
   const [canvasSize, setCanvasSize] = useState<{ w: number; h: number }>({ w: 280, h: 420 });
 
@@ -812,18 +810,21 @@ export const FlickSoccerArena: React.FC<FlickSoccerArenaProps> = ({
         <div className="absolute bottom-0 right-1/4 w-72 h-72 rounded-full bg-cyan-500/10 blur-[100px]" />
       </div>
 
-      {/* 1. Compact Top Header Bar with Always-Accessible Game Switcher */}
+      {/* 1. Compact Top Header Bar */}
       <header className="relative z-10 h-12 px-2.5 sm:px-6 max-w-6xl w-full mx-auto flex items-center justify-between gap-2 border-b border-white/8 shrink-0">
         <button
           type="button"
-          onClick={onExit}
-          className="min-h-[40px] px-2 sm:px-2.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/8 flex items-center gap-1 text-xs sm:text-sm font-medium cursor-pointer shrink-0"
+          onClick={() => setShowLeaveModal(true)}
+          className="min-h-[36px] px-2.5 rounded-lg bg-slate-900/80 hover:bg-slate-800 border border-white/10 text-slate-200 hover:text-white flex items-center gap-1.5 text-xs sm:text-sm font-semibold cursor-pointer shrink-0"
         >
           <ArrowLeft className="w-4 h-4" />
-          <span className="hidden sm:inline">Exit</span>
+          <span>Leave to Lobby</span>
         </button>
 
-        <GameSwitcherBar activeGame="soccer" onSwitchGame={onSwitchGame} compact />
+        <div className="px-3 py-1 rounded-lg bg-slate-900/80 border border-emerald-400/35 text-xs sm:text-sm font-bold text-emerald-200 flex items-center gap-1.5 shrink-0">
+          <span aria-hidden="true">⚽</span>
+          <span>Flick Soccer</span>
+        </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
           {isOnline && (
@@ -1254,27 +1255,28 @@ export const FlickSoccerArena: React.FC<FlickSoccerArenaProps> = ({
                 </span>
               </button>
 
-              <div className="grid grid-cols-2 gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => onSwitchGame('cricket')}
-                  className="min-h-[48px] px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/10 text-cyan-200 font-semibold text-xs sm:text-sm cursor-pointer"
-                >
-                  🏏 Play Hand Cricket
-                </button>
-                <button
-                  type="button"
-                  onClick={onExit}
-                  className="min-h-[48px] px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/10 text-slate-200 font-semibold text-xs sm:text-sm flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <Home className="w-4 h-4" />
-                  <span>Lobby</span>
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={onExit}
+                className="min-h-[48px] w-full px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/10 text-slate-200 font-semibold text-xs sm:text-sm flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Home className="w-4 h-4" />
+                <span>Return to Lobby</span>
+              </button>
             </div>
           </div>
         </div>
       )}
+
+      <LeaveLobbyModal
+        open={showLeaveModal}
+        gameTitle="Flick Soccer"
+        onCancel={() => setShowLeaveModal(false)}
+        onConfirmLeave={() => {
+          setShowLeaveModal(false);
+          onExit();
+        }}
+      />
     </div>
   );
 };

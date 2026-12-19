@@ -10,10 +10,14 @@ import { TurnHandoverModal } from './components/TeamTurnBanner';
 import { TossScreen } from './components/TossScreen';
 import { WallSniper3DArena } from './components/WallSniper3DArena';
 import { WordBricksArena } from './components/WordBricksArena';
-import { usePeerConnection } from './hooks/usePeerConnection';
 import {
-  ActiveGame,
+  generateRoomCode,
+  normalizeRoomCode,
+  usePeerConnection,
+} from './hooks/usePeerConnection';
+import {
   AIDifficulty,
+  ActiveGame,
   BricksMatchState,
   BricksSecretSetup,
   ChatMessage,
@@ -43,7 +47,6 @@ import {
   SoccerMatchState,
   SoccerPuck,
   SoccerTargetGoals,
-  TeamId,
   TurnHandoverRequest,
   WicketOption,
   WordLength,
@@ -59,12 +62,12 @@ import {
 } from './utils/bricksEngine';
 import { applyDotsMove, createInitialDotsState } from './utils/dotsEngine';
 import {
-  assign2v2InningsPlayers,
   createDefaultCricketSlots,
   createInitialMatchState,
   createRematchState,
-  getEffectiveLimits,
+  getLocalCricketSide,
   resolveBallOutcome,
+  startCricketMatchFromToss,
   syncCricketSlotsWithPlayers,
   transitionToNextInnings,
 } from './utils/gameEngine';
@@ -76,46 +79,50 @@ import {
   createInitialLudoState,
 } from './utils/ludoEngine';
 import {
+  SNIPER3D_AI_TAKEOVER_MS,
   advanceSniper3DTurnOrFinish,
   chooseSniper3DAiAimPoint,
   computeAuthoritativeSniperShot,
   createInitialSniper3DState,
-  enterSniper3DAimPhase,
-  SNIPER3D_AI_TAKEOVER_MS,
   stepSniper3DAiReposition,
 } from './utils/sniper3dEngine';
 import { createInitialSoccerState, createKickoffFormation } from './utils/soccerPhysics';
 import { soundEngine } from './utils/sound';
 import {
   advanceTurnSlotToSide,
-  buildTeamRosterPlayers,
   getPlayerAtTurnSlot,
   getTurnSideForSlot,
   hasHumanOnTeam,
 } from './utils/teamUtils';
-import { wallSniper3DAudio } from './utils/wallSniper3dAudio';
 
-const NAME_STORAGE_KEY = 'hcp_player_name';
+const PLAYER_NAME_KEY = 'hcp_player_name_v1';
 
-function loadSavedName(): string {
+function loadInitialPlayerName(): string {
   try {
-    return localStorage.getItem(NAME_STORAGE_KEY) || 'Player 1';
+    return localStorage.getItem(PLAYER_NAME_KEY) || '';
   } catch {
-    return 'Player 1';
+    return '';
   }
 }
 
+function getRandomCoinSide(): CoinSide {
+  const arr = new Uint32Array(1);
+  crypto.getRandomValues(arr);
+  return arr[0] % 2 === 0 ? 'HEADS' : 'TAILS';
+}
+
 export function App() {
-  // Profile & Audio
-  const [playerName, setPlayerName] = useState<string>(loadSavedName);
+  // Core profile & lobby navigation
+  const [activeGame, setActiveGame] = useState<ActiveGame>('cricket');
+  const [playerName, setPlayerName] = useState<string>(loadInitialPlayerName);
   const [muted, setMuted] = useState<boolean>(() => soundEngine.isMuted());
 
-  // Hub Game & Lobby Settings
-  const [activeGame, setActiveGame] = useState<ActiveGame>('cricket');
+  // Online room state
   const [onlineMode, setOnlineMode] = useState<'none' | 'create' | 'join'>('none');
   const [joinCodeInput, setJoinCodeInput] = useState<string>('');
-  const [aiDifficulty, setAiDifficulty] = useState<AIDifficulty>('pro');
+  const [roomRoster, setRoomRoster] = useState<RoomPlayer[]>([]);
 
+  // Per-game mode & setup options
   const [cricketTeamMode, setCricketTeamMode] = useState<CricketTeamMode>('1v1');
   const [soccerTeamMode, setSoccerTeamMode] = useState<GameTeamMode>('1v1');
   const [dotsTeamMode, setDotsTeamMode] = useState<GameTeamMode>('1v1');
@@ -123,79 +130,70 @@ export function App() {
   const [ludoMode, setLudoMode] = useState<LudoMode>('ffa');
   const [sniper3dTeamMode, setSniper3dTeamMode] = useState<GameTeamMode>('1v1');
 
-  const [matchFormat, setMatchFormat] = useState<MatchFormat>('limited');
-  const [maxWickets, setMaxWickets] = useState<WicketOption>(3);
-  const [maxOvers, setMaxOvers] = useState<OversOption>(2);
-  const [soccerTargetGoals, setSoccerTargetGoals] = useState<SoccerTargetGoals>(3);
-  const [dotsGridSize, setDotsGridSize] = useState<DotsGridSize>(5);
-  const [bricksWordLength, setBricksWordLength] = useState<WordLength>(5);
-  const [bricksWordRule, setBricksWordRule] = useState<WordRuleMode>('dictionary');
-  const [ludoPlayerCount, setLudoPlayerCount] = useState<LudoPlayerCount>(4);
-  const [ludoTokensPerPlayer, setLudoTokensPerPlayer] = useState<LudoTokensPerPlayer>(4);
-
-  // Connected Peers & 4-Slot Team Lineup
-  const [peerNames, setPeerNames] = useState<Record<string, string>>({});
   const [cricketSlots, setCricketSlots] = useState<CricketLobbySlot[]>(() =>
-    createDefaultCricketSlots(loadSavedName())
+    createDefaultCricketSlots(loadInitialPlayerName() || 'Host')
   );
   const [pendingSwapRequest, setPendingSwapRequest] =
     useState<CricketSwapRequest | null>(null);
   const [swapStatusBanner, setSwapStatusBanner] = useState<string | null>(null);
 
-  // Turn Handover Modal (2v2 across all games)
+  const [matchFormat, setMatchFormat] = useState<MatchFormat>('limited');
+  const [maxWickets, setMaxWickets] = useState<WicketOption>(3);
+  const [maxOvers, setMaxOvers] = useState<OversOption>(2);
+  const [soccerTargetGoals, setSoccerTargetGoals] = useState<SoccerTargetGoals>(3);
+  const [dotsGridSize, setDotsGridSize] = useState<DotsGridSize>(7);
+  const [bricksWordLength, setBricksWordLength] = useState<WordLength>(5);
+  const [bricksWordRule, setBricksWordRule] = useState<WordRuleMode>('dictionary');
+  const [ludoPlayerCount, setLudoPlayerCount] = useState<LudoPlayerCount>(4);
+  const [ludoTokensPerPlayer, setLudoTokensPerPlayer] =
+    useState<LudoTokensPerPlayer>(4);
+  const [aiDifficulty, setAiDifficulty] = useState<AIDifficulty>('pro');
+
+  // Active Match States (at most one active at a time)
+  const [cricketMatch, setCricketMatch] = useState<MatchState | null>(null);
+  const [soccerMatch, setSoccerMatch] = useState<SoccerMatchState | null>(null);
+  const [dotsMatch, setDotsMatch] = useState<DotsMatchState | null>(null);
+  const [bricksMatch, setBricksMatch] = useState<BricksMatchState | null>(null);
+  const [ludoMatch, setLudoMatch] = useState<LudoMatchState | null>(null);
+  const [sniper3dMatch, setSniper3dMatch] = useState<Sniper3DMatchState | null>(null);
+
+  // Auxiliary Arena States
+  const [cricketLocalPick, setCricketLocalPick] = useState<HandNumber | null>(null);
+  const [cricketAnimating, setCricketAnimating] = useState<boolean>(false);
+  const [soccerIncomingShot, setSoccerIncomingShot] =
+    useState<IncomingSoccerShot | null>(null);
+  const [localBricksSecret, setLocalBricksSecret] =
+    useState<BricksSecretSetup | null>(null);
+
+  // Shared 2v2 Handover Modal & Live Chat
   const [pendingHandoverRequest, setPendingHandoverRequest] =
     useState<TurnHandoverRequest | null>(null);
   const [askPending, setAskPending] = useState<boolean>(false);
-
-  // Active Match States
-  const [cricketMatch, setCricketMatch] = useState<MatchState | null>(null);
-  const [localPick, setLocalPick] = useState<HandNumber | null>(null);
-  const [soccerMatch, setSoccerMatch] = useState<SoccerMatchState | null>(null);
-  const [incomingSoccerShot, setIncomingSoccerShot] =
-    useState<IncomingSoccerShot | null>(null);
-  const [dotsMatch, setDotsMatch] = useState<DotsMatchState | null>(null);
-  const [bricksMatch, setBricksMatch] = useState<BricksMatchState | null>(null);
-  const [localBricksSecret, setLocalBricksSecret] =
-    useState<BricksSecretSetup | null>(null);
-  const [bricksTeamASecret, setBricksTeamASecret] =
-    useState<BricksSecretSetup | null>(null);
-  const [bricksTeamBSecret, setBricksTeamBSecret] =
-    useState<BricksSecretSetup | null>(null);
-  const [ludoMatch, setLudoMatch] = useState<LudoMatchState | null>(null);
-  const [sniper3dMatch, setSniper3dMatch] = useState<Sniper3DMatchState | null>(
-    null
-  );
-
-  // High-frequency 15 Hz Sniper 3D positions ref (avoids React jitter)
-  const sniper3dPositionsRef = useRef<
-    Record<string, { x: number; z: number; yaw: number }>
-  >({});
-  const pendingSwapsByIdRef = useRef<Record<string, CricketSwapRequest>>({});
-  const pendingHandoversByIdRef = useRef<Record<string, TurnHandoverRequest>>({});
-
-  // Live Chat State
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [chatOpen, setChatOpen] = useState<boolean>(false);
   const [unreadCount, setUnreadCount] = useState<number>(0);
   const [floatingBubble, setFloatingBubble] = useState<ChatMessage | null>(null);
 
-  // Mutable Refs for async callbacks & timers
-  const timersRef = useRef<number[]>([]);
-  const cricketPicksRef = useRef<{ host: HandNumber | null; guest: HandNumber | null }>({
-    host: null,
-    guest: null,
-  });
-  const chatOpenRef = useRef(chatOpen);
-  chatOpenRef.current = chatOpen;
-  const activeGameRef = useRef(activeGame);
-  activeGameRef.current = activeGame;
-  const playerNameRef = useRef(playerName);
-  playerNameRef.current = playerName;
-  const cricketSlotsRef = useRef(cricketSlots);
-  cricketSlotsRef.current = cricketSlots;
-  const peerNamesRef = useRef(peerNames);
-  peerNamesRef.current = peerNames;
+  // High-frequency Sniper 3D positions ref (shared with 3D Canvas)
+  const sniperPositionsOverrideRef = useRef<
+    Record<string, { x: number; z: number; yaw: number }>
+  >({});
 
+  // Refs for Host-Authoritative processing & clean timer cancellation
+  const guestPeersRef = useRef<Map<string, string>>(new Map()); // peerId -> name
+  const cricketPicksRef = useRef<{
+    ballNumber: number;
+    host: HandNumber | null;
+    guest: HandNumber | null;
+  }>({ ballNumber: 0, host: null, guest: null });
+  const hostBricksSecretRef = useRef<BricksSecretSetup | null>(null);
+  const guestBricksSecretRef = useRef<BricksSecretSetup | null>(null);
+  const bricksSeqRef = useRef<number>(1);
+  const lastSniperMoveSendAtRef = useRef<number>(0);
+  const timersRef = useRef<Set<number>>(new Set());
+  const intervalsRef = useRef<Set<number>>(new Set());
+
+  // Latest state refs for async message handlers
   const cricketMatchRef = useRef(cricketMatch);
   cricketMatchRef.current = cricketMatch;
   const soccerMatchRef = useRef(soccerMatch);
@@ -204,325 +202,764 @@ export function App() {
   dotsMatchRef.current = dotsMatch;
   const bricksMatchRef = useRef(bricksMatch);
   bricksMatchRef.current = bricksMatch;
-  const bricksTeamASecretRef = useRef(bricksTeamASecret);
-  bricksTeamASecretRef.current = bricksTeamASecret;
-  const bricksTeamBSecretRef = useRef(bricksTeamBSecret);
-  bricksTeamBSecretRef.current = bricksTeamBSecret;
   const ludoMatchRef = useRef(ludoMatch);
   ludoMatchRef.current = ludoMatch;
   const sniper3dMatchRef = useRef(sniper3dMatch);
   sniper3dMatchRef.current = sniper3dMatch;
+  const activeGameRef = useRef(activeGame);
+  activeGameRef.current = activeGame;
+  const chatOpenRef = useRef(chatOpen);
+  chatOpenRef.current = chatOpen;
 
-  const settingsRef = useRef({
-    cricketTeamMode,
-    soccerTeamMode,
-    dotsTeamMode,
-    bricksTeamMode,
-    ludoMode,
-    sniper3dTeamMode,
-    matchFormat,
-    maxWickets,
-    maxOvers,
-    soccerTargetGoals,
-    dotsGridSize,
-    bricksWordLength,
-    bricksWordRule,
-    ludoPlayerCount,
-    ludoTokensPerPlayer,
-    aiDifficulty,
-  });
-  settingsRef.current = {
-    cricketTeamMode,
-    soccerTeamMode,
-    dotsTeamMode,
-    bricksTeamMode,
-    ludoMode,
-    sniper3dTeamMode,
-    matchFormat,
-    maxWickets,
-    maxOvers,
-    soccerTargetGoals,
-    dotsGridSize,
-    bricksWordLength,
-    bricksWordRule,
-    ludoPlayerCount,
-    ludoTokensPerPlayer,
-    aiDifficulty,
-  };
-
-  const registerTimeout = useCallback((fn: () => void, ms: number): number => {
+  const scheduleTimeout = useCallback((fn: () => void, ms: number): number => {
     const id = window.setTimeout(() => {
-      timersRef.current = timersRef.current.filter((t) => t !== id);
+      timersRef.current.delete(id);
       fn();
     }, ms);
-    timersRef.current.push(id);
+    timersRef.current.add(id);
     return id;
   }, []);
 
-  const clearAllGameTimers = useCallback(() => {
+  const clearAllTimers = useCallback(() => {
     timersRef.current.forEach((id) => window.clearTimeout(id));
-    timersRef.current = [];
+    timersRef.current.clear();
+    intervalsRef.current.forEach((id) => window.clearInterval(id));
+    intervalsRef.current.clear();
   }, []);
 
-  // Sync audio mute state
   useEffect(() => {
-    soundEngine.setMuted(muted);
-    wallSniper3DAudio.setMuted(muted);
-  }, [muted]);
+    return () => {
+      clearAllTimers();
+    };
+  }, [clearAllTimers]);
 
-  // URL Room Invite Pre-fill
-  useEffect(() => {
-    try {
-      const params = new URLSearchParams(window.location.search);
-      const room = params.get('room');
-      if (room) {
-        const cleaned = room.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5);
-        if (cleaned.length === 5) {
-          setJoinCodeInput(cleaned);
-          setOnlineMode('join');
-        }
-      }
-    } catch {
-      // Ignore URL parse error
-    }
-  }, []);
-
-  const humanPlayersList = useMemo(() => {
-    const list: Array<{ id: string; name: string; isHost: boolean }> = [
-      { id: 'host', name: playerName || 'Host', isHost: true },
-    ];
-    Object.entries(peerNames).forEach(([id, name]) => {
-      list.push({ id, name: name || 'Player', isHost: false });
-    });
-    return list;
-  }, [playerName, peerNames]);
-
-  const roomRoster: RoomPlayer[] = useMemo(
-    () => buildRoomRoster(humanPlayersList, ludoPlayerCount),
-    [humanPlayersList, ludoPlayerCount]
-  );
-
-  // Sync slots whenever humanPlayersList changes on Host
-  const syncSlotsAndBroadcastRef = useRef<(nextNames: Record<string, string>) => void>(
+  // Ref wrapper for peer message handling (avoids stale closures in hook)
+  const handlePeerMessageRef = useRef<(msg: PeerMessage, fromPeerId: string) => void>(
     () => {}
   );
+  const handlePeerConnectedRef = useRef<(peerId: string) => void>(() => {});
+  const handlePeerDisconnectedRef = useRef<(peerId: string) => void>(() => {});
 
-  const sendMessageRef = useRef<(msg: PeerMessage, targetPeerId?: string) => boolean>(
-    () => false
-  );
-  const broadcastExceptRef = useRef<
-    (msg: PeerMessage, excludePeerId: string) => void
-  >(() => {});
-  const roleRef = useRef<'host' | 'guest' | null>(null);
-  const myPeerIdRef = useRef<string>('');
+  const peer = usePeerConnection({
+    onMessage: (msg, fromPeerId) => handlePeerMessageRef.current(msg, fromPeerId),
+    onPeerConnected: (peerId) => handlePeerConnectedRef.current(peerId),
+    onPeerDisconnected: (peerId) => handlePeerDisconnectedRef.current(peerId),
+  });
 
-  const appendChatMessage = useCallback((msg: ChatMessage, isIncoming: boolean) => {
-    setMessages((prev) => [...prev.slice(-79), msg]);
-    if (isIncoming) {
-      soundEngine.playChatPop();
-      if (!chatOpenRef.current) {
-        setUnreadCount((c) => c + 1);
-      }
-      setFloatingBubble(msg);
-      registerTimeout(() => {
-        setFloatingBubble((curr) => (curr?.id === msg.id ? null : curr));
-      }, 2800);
+  const isOnlineRoomActive =
+    onlineMode !== 'none' &&
+    (peer.role === 'host' || peer.role === 'guest');
+  const isRoomHost =
+    peer.role === 'host' || !isOnlineRoomActive;
+  const localSide: PlayerSide = peer.role === 'guest' ? 'guest' : 'host';
+  const localPlayerId: string =
+    peer.role === 'guest' ? peer.myPeerId || 'guest' : 'host';
+
+  const opponentDisplayName = useMemo(() => {
+    if (peer.role === 'guest') {
+      const host = roomRoster.find((p) => p.isHost);
+      return host?.name || 'Host';
     }
-  }, [registerTimeout]);
+    const guests = roomRoster.filter((p) => !p.isHost && !p.isAI);
+    if (guests.length === 0) return null;
+    if (guests.length === 1) return guests[0].name;
+    return `${guests.length} Players`;
+  }, [peer.role, roomRoster]);
+
+  const appendChatMessage = useCallback((msg: ChatMessage) => {
+    setMessages((prev) => [...prev.slice(-79), msg]);
+    if (!chatOpenRef.current) {
+      setUnreadCount((c) => c + 1);
+      setFloatingBubble(msg);
+      scheduleTimeout(() => {
+        setFloatingBubble((cur) => (cur?.id === msg.id ? null : cur));
+      }, 3200);
+    }
+  }, [scheduleTimeout]);
+
+  // Build canonical human list for Host
+  const buildCurrentHumansList = useCallback((): Array<{
+    id: string;
+    name: string;
+    isHost: boolean;
+  }> => {
+    const list: Array<{ id: string; name: string; isHost: boolean }> = [
+      { id: 'host', name: playerName.trim() || 'Host', isHost: true },
+    ];
+    guestPeersRef.current.forEach((gName, gId) => {
+      list.push({ id: gId, name: gName || 'Player', isHost: false });
+    });
+    return list;
+  }, [playerName]);
 
   const broadcastSettingsUpdate = useCallback(
-    (overrideGame?: ActiveGame, overrideSlots?: CricketLobbySlot[]) => {
-      if (roleRef.current !== 'host') return;
-      const s = settingsRef.current;
-      sendMessageRef.current({
+    (overrides?: Partial<Extract<PeerMessage, { type: 'SETTINGS_UPDATE' }>>) => {
+      if (peer.role !== 'host') return;
+      peer.sendMessage({
         type: 'SETTINGS_UPDATE',
-        activeGame: overrideGame ?? activeGameRef.current,
-        cricketTeamMode: s.cricketTeamMode,
-        soccerTeamMode: s.soccerTeamMode,
-        dotsTeamMode: s.dotsTeamMode,
-        bricksTeamMode: s.bricksTeamMode,
-        ludoMode: s.ludoMode,
-        sniper3dTeamMode: s.sniper3dTeamMode,
-        cricketSlots: overrideSlots ?? cricketSlotsRef.current,
-        format: s.matchFormat,
-        maxWickets: s.maxWickets,
-        maxOvers: s.maxOvers,
-        soccerTargetGoals: s.soccerTargetGoals,
-        dotsGridSize: s.dotsGridSize,
-        bricksWordLength: s.bricksWordLength,
-        bricksWordRule: s.bricksWordRule,
-        ludoPlayerCount: s.ludoPlayerCount,
-        ludoTokensPerPlayer: s.ludoTokensPerPlayer,
+        activeGame: overrides?.activeGame ?? activeGameRef.current,
+        cricketTeamMode: overrides?.cricketTeamMode ?? cricketTeamMode,
+        soccerTeamMode: overrides?.soccerTeamMode ?? soccerTeamMode,
+        dotsTeamMode: overrides?.dotsTeamMode ?? dotsTeamMode,
+        bricksTeamMode: overrides?.bricksTeamMode ?? bricksTeamMode,
+        ludoMode: overrides?.ludoMode ?? ludoMode,
+        sniper3dTeamMode: overrides?.sniper3dTeamMode ?? sniper3dTeamMode,
+        cricketSlots: overrides?.cricketSlots ?? cricketSlots,
+        format: overrides?.format ?? matchFormat,
+        maxWickets: overrides?.maxWickets ?? maxWickets,
+        maxOvers: overrides?.maxOvers ?? maxOvers,
+        soccerTargetGoals: overrides?.soccerTargetGoals ?? soccerTargetGoals,
+        dotsGridSize: overrides?.dotsGridSize ?? dotsGridSize,
+        bricksWordLength: overrides?.bricksWordLength ?? bricksWordLength,
+        bricksWordRule: overrides?.bricksWordRule ?? bricksWordRule,
+        ludoPlayerCount: overrides?.ludoPlayerCount ?? ludoPlayerCount,
+        ludoTokensPerPlayer: overrides?.ludoTokensPerPlayer ?? ludoTokensPerPlayer,
       });
     },
-    []
+    [
+      bricksTeamMode,
+      bricksWordLength,
+      bricksWordRule,
+      cricketSlots,
+      cricketTeamMode,
+      dotsGridSize,
+      dotsTeamMode,
+      ludoMode,
+      ludoPlayerCount,
+      ludoTokensPerPlayer,
+      matchFormat,
+      maxOvers,
+      maxWickets,
+      peer,
+      sniper3dTeamMode,
+      soccerTargetGoals,
+      soccerTeamMode,
+    ]
   );
 
-  // Helper to create initial match state for any of the 6 games
-  const createMatchForGame = useCallback(
-    (game: ActiveGame, mode: 'online' | 'solo'): void => {
-      const s = settingsRef.current;
-      const hostLabel = playerNameRef.current || 'Player 1';
-      const firstGuestEntry = Object.entries(peerNamesRef.current)[0];
-      const guestPeerId = firstGuestEntry?.[0] ?? null;
-      const guestLabel =
-        mode === 'solo'
-          ? s.aiDifficulty === 'pro'
-            ? 'Pro AI'
-            : 'Casual AI'
-          : firstGuestEntry?.[1] || 'Opponent';
+  // Clean reset helper when returning to Lobby (clears timers, modals, active matches & disposes Three.js)
+  const resetActiveMatchesLocally = useCallback(() => {
+    clearAllTimers();
+    cricketPicksRef.current = { ballNumber: 0, host: null, guest: null };
+    hostBricksSecretRef.current = null;
+    guestBricksSecretRef.current = null;
+    sniperPositionsOverrideRef.current = {};
+    setCricketMatch(null);
+    setSoccerMatch(null);
+    setDotsMatch(null);
+    setBricksMatch(null);
+    setLudoMatch(null);
+    setSniper3dMatch(null);
+    setCricketLocalPick(null);
+    setCricketAnimating(false);
+    setSoccerIncomingShot(null);
+    setLocalBricksSecret(null);
+    setPendingHandoverRequest(null);
+    setPendingSwapRequest(null);
+    setAskPending(false);
+    setChatOpen(false);
+    setFloatingBubble(null);
+  }, [clearAllTimers]);
 
-      setCricketMatch(null);
-      setSoccerMatch(null);
-      setDotsMatch(null);
-      setBricksMatch(null);
-      setLudoMatch(null);
-      setSniper3dMatch(null);
-      setLocalPick(null);
-      setLocalBricksSecret(null);
-      setBricksTeamASecret(null);
-      setBricksTeamBSecret(null);
-      sniper3dPositionsRef.current = {};
+  const handleLeaveToLobby = useCallback(() => {
+    resetActiveMatchesLocally();
 
-      if (game === 'cricket') {
-        cricketPicksRef.current = { host: null, guest: null };
-        const st = createInitialMatchState({
-          mode,
-          teamMode: s.cricketTeamMode,
-          cricketSlots: cricketSlotsRef.current,
-          format: s.matchFormat,
-          maxWickets: s.maxWickets,
-          maxOvers: s.maxOvers,
-          aiDifficulty: s.aiDifficulty,
-          hostName: hostLabel,
-          guestName: guestLabel,
-          phase: 'TOSS',
-        });
-        setCricketMatch(st);
-      } else if (game === 'soccer') {
-        const st = createInitialSoccerState({
-          mode,
-          teamMode: s.soccerTeamMode,
-          teamSlots: cricketSlotsRef.current,
-          aiDifficulty: s.aiDifficulty,
-          targetGoals: s.soccerTargetGoals,
-          hostName: hostLabel,
-          guestName: guestLabel,
-        });
-        setSoccerMatch(st);
-      } else if (game === 'dots') {
-        const st = createInitialDotsState({
-          mode,
-          teamMode: s.dotsTeamMode,
-          teamSlots: cricketSlotsRef.current,
-          aiDifficulty: s.aiDifficulty,
-          gridSize: s.dotsGridSize,
-          hostName: hostLabel,
-          guestName: guestLabel,
-        });
-        setDotsMatch(st);
-      } else if (game === 'bricks') {
-        const st = createInitialBricksState({
-          mode,
-          teamMode: s.bricksTeamMode,
-          teamSlots: cricketSlotsRef.current,
-          aiDifficulty: s.aiDifficulty,
-          wordLength: s.bricksWordLength,
-          wordRule: s.bricksWordRule,
-          hostName: hostLabel,
-          guestName: guestLabel,
-        });
-        if (st.guestReady) {
-          setBricksTeamBSecret(createAISecretSetup(s.bricksWordLength));
+    if (peer.role === 'host') {
+      peer.sendMessage({
+        type: 'FULL_STATE_SYNC',
+        activeGame: activeGameRef.current,
+        players: roomRoster,
+        cricketTeamMode,
+        soccerTeamMode,
+        dotsTeamMode,
+        bricksTeamMode,
+        ludoMode,
+        sniper3dTeamMode,
+        cricketSlots,
+        cricketState: null,
+        soccerState: null,
+        dotsState: null,
+        bricksState: null,
+        ludoState: null,
+        sniper3dState: null,
+      });
+    } else if (peer.role === 'guest') {
+      peer.cleanupPeer();
+      guestPeersRef.current.clear();
+      setOnlineMode('none');
+      setRoomRoster([]);
+    }
+  }, [
+    bricksTeamMode,
+    cricketSlots,
+    cricketTeamMode,
+    dotsTeamMode,
+    ludoMode,
+    peer,
+    resetActiveMatchesLocally,
+    roomRoster,
+    sniper3dTeamMode,
+    soccerTeamMode,
+  ]);
+
+  // Helper to sync Host roster + slots
+  const syncHostRosterAndSlots = useCallback(
+    (notifyPeers = true) => {
+      const humans = buildCurrentHumansList();
+      const nextRoster = buildRoomRoster(humans, 4);
+      setRoomRoster(nextRoster);
+
+      setCricketSlots((prevSlots) => {
+        const nextSlots = syncCricketSlotsWithPlayers(prevSlots, humans);
+        if (notifyPeers && peer.role === 'host') {
+          peer.sendMessage({ type: 'ROSTER_UPDATE', players: nextRoster });
+          peer.sendMessage({ type: 'CRICKET_SLOTS_UPDATE', slots: nextSlots });
         }
-        if (st.hostReady) {
-          setBricksTeamASecret(createAISecretSetup(s.bricksWordLength));
+        return nextSlots;
+      });
+    },
+    [buildCurrentHumansList, peer]
+  );
+
+  // =========================================================================
+  // CRICKET AUTHORITATIVE BALL RESOLUTION
+  // =========================================================================
+  const resolveCricketBallOnHost = useCallback(
+    (hostPick: HandNumber, guestPick: HandNumber) => {
+      const cur = cricketMatchRef.current;
+      if (!cur || cur.phase !== 'PLAYING') return;
+
+      const ballNumber = cur.ballLog.length + 1;
+      const shakingState: MatchState = {
+        ...cur,
+        hostLocked: true,
+        guestLocked: true,
+        reveal: {
+          ballNumber,
+          hostPick: 0,
+          guestPick: 0,
+          batterSide: cur.battingSide,
+          runsScored: 0,
+          isWicket: false,
+          isDot: false,
+          stage: 'SHAKING',
+        },
+      };
+      setCricketMatch(shakingState);
+      if (cur.mode === 'online' && peer.role === 'host') {
+        peer.sendMessage({ type: 'CRICKET_STATE_SYNC', state: shakingState });
+      }
+
+      scheduleTimeout(() => {
+        const latest = cricketMatchRef.current;
+        if (!latest || latest.phase !== 'PLAYING') return;
+
+        const { nextState } = resolveBallOutcome(latest, hostPick, guestPick);
+        cricketPicksRef.current = {
+          ballNumber: latest.ballLog.length + 1,
+          host: null,
+          guest: null,
+        };
+        setCricketLocalPick(null);
+        setCricketMatch(nextState);
+
+        if (nextState.mode === 'online' && peer.role === 'host') {
+          peer.sendMessage({
+            type: 'BALL_RESOLVED',
+            ballNumber: nextState.reveal?.ballNumber ?? 0,
+            hostPick,
+            guestPick,
+            nextState,
+          });
         }
-        setBricksMatch(st);
-      } else if (game === 'ludo') {
-        const humans: Array<{ id: string; name: string; isHost: boolean }> =
-          mode === 'solo'
-            ? [{ id: 'host', name: hostLabel, isHost: true }]
-            : [
-                { id: 'host', name: hostLabel, isHost: true },
-                ...Object.entries(peerNamesRef.current).map(([id, name]) => ({
-                  id,
-                  name,
-                  isHost: false,
-                })),
-              ];
-        const roster = buildRoomRoster(humans, s.ludoPlayerCount);
-        const st = createInitialLudoState({
-          mode,
-          ludoMode: s.ludoMode,
-          teamSlots: cricketSlotsRef.current,
-          hostName: hostLabel,
-          aiDifficulty: s.aiDifficulty,
-          playerCount: s.ludoPlayerCount,
-          tokensPerPlayer: s.ludoTokensPerPlayer,
-          roster,
-        });
-        setLudoMatch(st);
-      } else if (game === 'sniper3d') {
-        const st = createInitialSniper3DState({
-          mode,
-          teamMode: s.sniper3dTeamMode,
-          teamSlots: cricketSlotsRef.current,
-          aiDifficulty: s.aiDifficulty,
-          hostName: hostLabel,
-          guestName: guestLabel,
-          guestPeerId,
-        });
-        const posMap: Record<string, { x: number; z: number; yaw: number }> = {};
-        st.soldiers.forEach((sol) => {
-          posMap[sol.id] = { x: sol.x, z: sol.z, yaw: sol.yaw };
-        });
-        sniper3dPositionsRef.current = posMap;
-        setSniper3dMatch(st);
+
+        if (nextState.phase === 'MATCH_OVER') {
+          if (nextState.winnerSide === 'host') soundEngine.playVictory();
+          else if (nextState.winnerSide === 'guest') soundEngine.playDefeat();
+        }
+      }, 360);
+    },
+    [peer, scheduleTimeout]
+  );
+
+  // Check if both Cricket picks are ready on Host
+  const trySubmitCricketPickOnHost = useCallback(
+    (side: PlayerSide, value: HandNumber) => {
+      const cur = cricketMatchRef.current;
+      if (!cur || cur.phase !== 'PLAYING') return;
+      if (cur.reveal && cur.reveal.stage === 'SHAKING') return;
+
+      const ballIdx = cur.ballLog.length;
+      if (cricketPicksRef.current.ballNumber !== ballIdx) {
+        cricketPicksRef.current = { ballNumber: ballIdx, host: null, guest: null };
+      }
+
+      if (side === 'host' && cricketPicksRef.current.host === null) {
+        cricketPicksRef.current.host = value;
+      } else if (side === 'guest' && cricketPicksRef.current.guest === null) {
+        cricketPicksRef.current.guest = value;
+      }
+
+      const hLocked = cricketPicksRef.current.host !== null;
+      const gLocked = cricketPicksRef.current.guest !== null;
+
+      if (hLocked && gLocked) {
+        resolveCricketBallOnHost(
+          cricketPicksRef.current.host!,
+          cricketPicksRef.current.guest!
+        );
+      } else {
+        const updated: MatchState = {
+          ...cur,
+          hostLocked: hLocked,
+          guestLocked: gLocked,
+        };
+        setCricketMatch(updated);
+        if (cur.mode === 'online' && peer.role === 'host') {
+          peer.sendMessage({
+            type: 'PICK_LOCKED',
+            ballNumber: ballIdx + 1,
+            lockedSide: side,
+          });
+        }
       }
     },
-    []
+    [peer, resolveCricketBallOnHost]
   );
 
-  // Check if any match is active right now
-  const isInMatch = Boolean(
-    cricketMatch || soccerMatch || dotsMatch || bricksMatch || ludoMatch || sniper3dMatch
-  );
-  const isInMatchRef = useRef(isInMatch);
-  isInMatchRef.current = isInMatch;
+  // =========================================================================
+  // CRICKET AI AUTO-PICK EFFECT (Solo & 2v2 AI Bots)
+  // =========================================================================
+  useEffect(() => {
+    const m = cricketMatch;
+    if (!m || !isRoomHost) return;
 
-  // Handle incoming PeerJS messages
-  const handlePeerMessage = useCallback(
-    (msg: PeerMessage, fromPeerId: string) => {
+    if (m.phase === 'TOSS') {
+      if (m.mode === 'solo' && m.toss.stage === 'CHOOSE_INNINGS' && m.toss.winnerSide === 'guest') {
+        const t = scheduleTimeout(() => {
+          const decision = chooseAITossDecision(m.aiDifficulty);
+          setCricketMatch((prev) =>
+            prev ? startCricketMatchFromToss(prev, decision) : prev
+          );
+        }, 850);
+        return () => window.clearTimeout(t);
+      }
+      return;
+    }
+
+    if (m.phase !== 'PLAYING') return;
+    if (m.reveal?.stage === 'SHAKING' || cricketAnimating) return;
+
+    const is2v2 = m.teamMode === '2v2' && Boolean(m.teamPlayers);
+    const striker = is2v2
+      ? m.teamPlayers?.find((p) => p.id === m.strikerId)
+      : undefined;
+    const bowler = is2v2
+      ? m.teamPlayers?.find((p) => p.id === m.activeBowlerId)
+      : undefined;
+
+    const hostNeedsAI =
+      is2v2 &&
+      ((m.battingSide === 'host' && Boolean(striker?.isAI) && !m.batForAITakeover) ||
+        (m.battingSide === 'guest' && Boolean(bowler?.isAI) && !m.bowlForAITakeover));
+
+    const guestNeedsAI =
+      m.mode === 'solo'
+        ? is2v2
+          ? (m.battingSide === 'guest' && Boolean(striker?.isAI) && !m.batForAITakeover) ||
+            (m.battingSide === 'host' && Boolean(bowler?.isAI) && !m.bowlForAITakeover)
+          : true
+        : is2v2 &&
+          ((m.battingSide === 'guest' && Boolean(striker?.isAI) && !m.batForAITakeover) ||
+            (m.battingSide === 'host' && Boolean(bowler?.isAI) && !m.bowlForAITakeover));
+
+    const ballIdx = m.ballLog.length;
+    if (cricketPicksRef.current.ballNumber !== ballIdx) {
+      cricketPicksRef.current = { ballNumber: ballIdx, host: null, guest: null };
+    }
+
+    const needHostTimer = hostNeedsAI && cricketPicksRef.current.host === null;
+    const needGuestTimer = guestNeedsAI && cricketPicksRef.current.guest === null;
+
+    if (!needHostTimer && !needGuestTimer) return;
+
+    const t = scheduleTimeout(() => {
+      const latest = cricketMatchRef.current;
+      if (!latest || latest.phase !== 'PLAYING') return;
+      const { maxWickets: effWickets } =
+        latest.isSuperOver
+          ? { maxWickets: 1 }
+          : { maxWickets: latest.maxWickets };
+
+      if (needHostTimer) {
+        const pick = chooseAINumber({
+          difficulty: latest.aiDifficulty,
+          aiRole: latest.battingSide === 'host' ? 'BAT' : 'BOWL',
+          ballLog: latest.ballLog,
+          score: latest.score,
+          target: latest.target,
+          wicketsLeft: Math.max(1, effWickets - latest.wickets),
+        });
+        trySubmitCricketPickOnHost('host', pick);
+      }
+
+      if (needGuestTimer) {
+        const pick = chooseAINumber({
+          difficulty: latest.aiDifficulty,
+          aiRole: latest.battingSide === 'guest' ? 'BAT' : 'BOWL',
+          ballLog: latest.ballLog,
+          score: latest.score,
+          target: latest.target,
+          wicketsLeft: Math.max(1, effWickets - latest.wickets),
+        });
+        trySubmitCricketPickOnHost('guest', pick);
+      }
+    }, 620);
+
+    return () => window.clearTimeout(t);
+  }, [cricketMatch, cricketAnimating, isRoomHost, scheduleTimeout, trySubmitCricketPickOnHost]);
+
+  // =========================================================================
+  // WORD BRICKS HOST RESOLUTION HELPERS
+  // =========================================================================
+  const resolveBricksSmashOnHost = useCallback(
+    (attackerSide: PlayerSide, brickIndex: number, actorName?: string) => {
+      const cur = bricksMatchRef.current;
+      if (!cur || cur.phase !== 'PLAYING') return;
+
+      const defenderSecret =
+        attackerSide === 'host'
+          ? guestBricksSecretRef.current
+          : hostBricksSecretRef.current;
+      if (!defenderSecret) return;
+
+      const alreadyRevealed =
+        attackerSide === 'host' ? cur.guestRevealedSlots : cur.hostRevealedSlots;
+
+      const evalRes = evaluateSmashAgainstSecret(
+        defenderSecret,
+        brickIndex,
+        alreadyRevealed
+      );
+      const seq = bricksSeqRef.current++;
+
+      const nextState = applyBricksSmashResult(cur, {
+        attackerSide,
+        attackerName: actorName,
+        brickIndex,
+        hit: evalRes.hit,
+        letter: evalRes.letter,
+        letterIndex: evalRes.letterIndex,
+        isVictory: evalRes.isVictory,
+        defenderSecretWord: evalRes.isVictory ? defenderSecret.word : undefined,
+        defenderPlacements: evalRes.isVictory
+          ? defenderSecret.placements
+          : undefined,
+        seq,
+      });
+
+      setBricksMatch(nextState);
+      if (evalRes.hit) soundEngine.playLetterFound();
+      else soundEngine.playBrickSmash();
+
+      if (cur.mode === 'online' && peer.role === 'host') {
+        peer.sendMessage({
+          type: 'BRICKS_SMASH_RESULT',
+          attackerSide,
+          attackerName: actorName,
+          brickIndex,
+          hit: evalRes.hit,
+          letter: evalRes.letter,
+          letterIndex: evalRes.letterIndex,
+          isVictory: evalRes.isVictory,
+          defenderSecretWord: evalRes.isVictory ? defenderSecret.word : undefined,
+          defenderPlacements: evalRes.isVictory
+            ? defenderSecret.placements
+            : undefined,
+          seq,
+        });
+      }
+    },
+    [peer]
+  );
+
+  const resolveBricksGuessOnHost = useCallback(
+    (attackerSide: PlayerSide, guess: string, actorName?: string) => {
+      const cur = bricksMatchRef.current;
+      if (!cur || cur.phase !== 'PLAYING') return;
+
+      const defenderSecret =
+        attackerSide === 'host'
+          ? guestBricksSecretRef.current
+          : hostBricksSecretRef.current;
+      if (!defenderSecret) return;
+
+      const normalized = guess.trim().toUpperCase();
+      const correct = normalized === defenderSecret.word.toUpperCase();
+      const seq = bricksSeqRef.current++;
+
+      const nextState = applyBricksGuessResult(cur, {
+        attackerSide,
+        attackerName: actorName,
+        guess: normalized,
+        correct,
+        defenderSecretWord: correct ? defenderSecret.word : undefined,
+        defenderPlacements: correct ? defenderSecret.placements : undefined,
+        seq,
+      });
+
+      setBricksMatch(nextState);
+      if (correct) soundEngine.playVictory();
+      else soundEngine.playWrongGuess();
+
+      if (cur.mode === 'online' && peer.role === 'host') {
+        peer.sendMessage({
+          type: 'BRICKS_GUESS_RESULT',
+          attackerSide,
+          attackerName: actorName,
+          guess: normalized,
+          correct,
+          defenderSecretWord: correct ? defenderSecret.word : undefined,
+          defenderPlacements: correct ? defenderSecret.placements : undefined,
+          seq,
+        });
+      }
+    },
+    [peer]
+  );
+
+  // =========================================================================
+  // WALL SNIPER 3D HOST-AUTHORITATIVE GAME LOOP (5s Reposition + 1.2s Impact Beat)
+  // =========================================================================
+  const fireSniperShotOnHost = useCallback(
+    (shooterId: Sniper3DUnitId, targetPoint: { x: number; y: number; z: number }) => {
+      const cur = sniper3dMatchRef.current;
+      if (!cur || cur.phase !== 'AIM_SHOOT') return;
+
+      // Merge any latest override positions into soldiers before ballistic raycast
+      const syncedSoldiers = cur.soldiers.map((s) => {
+        const ov = sniperPositionsOverrideRef.current[s.id];
+        return ov ? { ...s, x: ov.x, z: ov.z, yaw: ov.yaw } : s;
+      });
+
+      const syncedState: Sniper3DMatchState = { ...cur, soldiers: syncedSoldiers };
+      const afterShot = computeAuthoritativeSniperShot(
+        syncedState,
+        shooterId,
+        targetPoint
+      );
+
+      setSniper3dMatch(afterShot);
+      if (afterShot.mode === 'online' && peer.role === 'host' && afterShot.lastShotEvent) {
+        peer.sendMessage({
+          type: 'SNIPER3D_SHOT_FIRED',
+          shotEvent: afterShot.lastShotEvent,
+          nextState: afterShot,
+        });
+      }
+
+      // 1.2-second Shot Impact/Result beat after bullet lands -> then 5s REPOSITION
+      const flightMs = Math.round((afterShot.lastShotEvent?.duration ?? 0.25) * 1000);
+      scheduleTimeout(() => {
+        const latest = sniper3dMatchRef.current;
+        if (!latest || latest.phase !== 'BULLET_FLIGHT') return;
+        const advanced = advanceSniper3DTurnOrFinish(latest);
+        setSniper3dMatch(advanced);
+        if (advanced.mode === 'online' && peer.role === 'host') {
+          peer.sendMessage({ type: 'SNIPER3D_STATE_SYNC', state: advanced });
+        }
+      }, flightMs + 1200);
+    },
+    [peer, scheduleTimeout]
+  );
+
+  // Wall Sniper 3D: Host 15Hz Reposition Tick + Countdown -> AIM_SHOOT
+  useEffect(() => {
+    if (!sniper3dMatch || !isRoomHost) return;
+    if (sniper3dMatch.phase !== 'REPOSITION') return;
+
+    let lastTick = performance.now();
+    const intervalId = window.setInterval(() => {
+      const now = performance.now();
+      const dtSec = Math.min(0.15, Math.max(0.016, (now - lastTick) / 1000));
+      lastTick = now;
+
+      const cur = sniper3dMatchRef.current;
+      if (!cur || cur.phase !== 'REPOSITION') return;
+
+      // Preserve live human positions from override ref
+      const withHumanPos: Sniper3DMatchState = {
+        ...cur,
+        soldiers: cur.soldiers.map((s) => {
+          if (s.isAI) return s;
+          const ov = sniperPositionsOverrideRef.current[s.id];
+          return ov ? { ...s, x: ov.x, z: ov.z, yaw: ov.yaw } : s;
+        }),
+      };
+
+      const stepped = stepSniper3DAiReposition(withHumanPos, dtSec);
+      stepped.soldiers.forEach((s) => {
+        if (s.isAI) {
+          sniperPositionsOverrideRef.current[s.id] = {
+            x: s.x,
+            z: s.z,
+            yaw: s.yaw,
+          };
+        }
+      });
+
+      setSniper3dMatch(stepped);
+
+      if (stepped.phase === 'AIM_SHOOT') {
+        if (stepped.mode === 'online' && peer.role === 'host') {
+          peer.sendMessage({ type: 'SNIPER3D_STATE_SYNC', state: stepped });
+        }
+      } else if (stepped.mode === 'online' && peer.role === 'host') {
+        peer.sendMessage({
+          type: 'SNIPER3D_POSITIONS',
+          positions: stepped.soldiers.map((s) => ({
+            id: s.id,
+            x: s.x,
+            z: s.z,
+            yaw: s.yaw,
+          })),
+          remainingMs: stepped.repositionRemainingMs,
+        });
+      }
+    }, 66);
+
+    intervalsRef.current.add(intervalId);
+    return () => {
+      window.clearInterval(intervalId);
+      intervalsRef.current.delete(intervalId);
+    };
+  }, [isRoomHost, peer, sniper3dMatch?.phase]);
+
+  // Wall Sniper 3D: AI shooter only acts AFTER 5s REPOSITION finishes (when phase === 'AIM_SHOOT')
+  useEffect(() => {
+    const m = sniper3dMatch;
+    if (!m || !isRoomHost || m.phase !== 'AIM_SHOOT') return;
+
+    const activeSoldier = m.soldiers[m.turnIndex];
+    if (
+      !activeSoldier ||
+      activeSoldier.hp <= 0 ||
+      !activeSoldier.isAI ||
+      m.aiTakeoverPlayerId ||
+      m.activeTurnOverridePlayerId
+    ) {
+      return;
+    }
+
+    const hasHumanTeammate = m.soldiers.some(
+      (s) => s.team === activeSoldier.team && !s.isAI
+    );
+    const delayMs = hasHumanTeammate ? SNIPER3D_AI_TAKEOVER_MS : 1050;
+
+    const t = scheduleTimeout(() => {
+      const latest = sniper3dMatchRef.current;
+      if (!latest || latest.phase !== 'AIM_SHOOT') return;
+      const curActive = latest.soldiers[latest.turnIndex];
+      if (
+        !curActive ||
+        curActive.id !== activeSoldier.id ||
+        !curActive.isAI ||
+        latest.aiTakeoverPlayerId ||
+        latest.activeTurnOverridePlayerId
+      ) {
+        return;
+      }
+      const aimPt = chooseSniper3DAiAimPoint(latest, curActive.id);
+      fireSniperShotOnHost(curActive.id, aimPt);
+    }, delayMs);
+
+    return () => window.clearTimeout(t);
+  }, [fireSniperShotOnHost, isRoomHost, scheduleTimeout, sniper3dMatch]);
+
+  // =========================================================================
+  // PEER MESSAGE HANDLER (Star Topology: Host Authoritative)
+  // =========================================================================
+  const buildFullSyncPayload = useCallback(
+    (): Extract<PeerMessage, { type: 'FULL_STATE_SYNC' }> => ({
+      type: 'FULL_STATE_SYNC',
+      activeGame: activeGameRef.current,
+      players: roomRoster,
+      cricketTeamMode,
+      soccerTeamMode,
+      dotsTeamMode,
+      bricksTeamMode,
+      ludoMode,
+      sniper3dTeamMode,
+      cricketSlots,
+      cricketState: cricketMatchRef.current,
+      soccerState: soccerMatchRef.current,
+      dotsState: dotsMatchRef.current,
+      bricksState: bricksMatchRef.current,
+      ludoState: ludoMatchRef.current,
+      sniper3dState: sniper3dMatchRef.current,
+    }),
+    [
+      bricksTeamMode,
+      cricketSlots,
+      cricketTeamMode,
+      dotsTeamMode,
+      ludoMode,
+      roomRoster,
+      sniper3dTeamMode,
+      soccerTeamMode,
+    ]
+  );
+
+  useEffect(() => {
+    handlePeerConnectedRef.current = (peerId: string) => {
+      if (peer.role === 'host') {
+        if (!guestPeersRef.current.has(peerId)) {
+          guestPeersRef.current.set(peerId, 'Player');
+        }
+        syncHostRosterAndSlots(true);
+        broadcastSettingsUpdate();
+        peer.sendMessage(buildFullSyncPayload(), peerId);
+      } else if (peer.role === 'guest') {
+        peer.sendMessage({
+          type: 'HELLO',
+          name: playerName.trim() || 'Player 2',
+          version: 5,
+          peerId: peer.myPeerId || undefined,
+        });
+      }
+    };
+
+    handlePeerDisconnectedRef.current = (peerId: string) => {
+      if (peer.role === 'host') {
+        guestPeersRef.current.delete(peerId);
+        syncHostRosterAndSlots(true);
+      }
+    };
+
+    handlePeerMessageRef.current = (msg: PeerMessage, fromPeerId: string) => {
+      const isHost = peer.role === 'host';
+
       switch (msg.type) {
         case 'HELLO': {
-          if (roleRef.current === 'host') {
-            const nextNames = {
-              ...peerNamesRef.current,
-              [fromPeerId]: msg.name || 'Friend',
-            };
-            setPeerNames(nextNames);
-            syncSlotsAndBroadcastRef.current(nextNames);
-          } else {
-            // Host's HELLO
-            setPeerNames({ host: msg.name || 'Host' });
+          if (isHost) {
+            const pId = msg.peerId || fromPeerId;
+            guestPeersRef.current.set(pId, msg.name || 'Player');
+            syncHostRosterAndSlots(true);
+            broadcastSettingsUpdate();
+            peer.sendMessage(buildFullSyncPayload(), fromPeerId);
           }
           break;
         }
 
         case 'ROSTER_UPDATE': {
-          if (roleRef.current === 'guest') {
-            const nextNames: Record<string, string> = {};
-            msg.players.forEach((p) => {
-              if (!p.isAI) nextNames[p.id] = p.name;
-            });
-            setPeerNames(nextNames);
+          if (!isHost) {
+            setRoomRoster(msg.players);
           }
           break;
         }
 
         case 'SETTINGS_UPDATE': {
-          if (roleRef.current === 'guest') {
+          if (!isHost) {
             setActiveGame(msg.activeGame);
             setCricketTeamMode(msg.cricketTeamMode);
             if (msg.soccerTeamMode) setSoccerTeamMode(msg.soccerTeamMode);
@@ -545,100 +982,69 @@ export function App() {
         }
 
         case 'CRICKET_SLOTS_UPDATE': {
-          setCricketSlots(msg.slots);
+          if (!isHost) {
+            setCricketSlots(msg.slots);
+          }
           break;
         }
 
         case 'CRICKET_MOVE_SLOT': {
-          if (roleRef.current === 'host') {
-            const slots = cricketSlotsRef.current.map((s) => ({ ...s }));
-            const fromIdx = slots.findIndex((s) => s.playerId === msg.playerId);
-            const toIdx = slots.findIndex(
-              (s) => s.team === msg.toTeam && s.slotIndex === msg.toSlot
-            );
-            if (fromIdx >= 0 && toIdx >= 0 && slots[toIdx].playerId === null) {
-              const mover = slots[fromIdx];
-              slots[toIdx] = {
-                ...slots[toIdx],
-                playerId: mover.playerId,
-                playerName: mover.playerName,
-                isHost: mover.isHost,
-              };
-              slots[fromIdx] = {
-                ...mover,
-                playerId: null,
-                playerName: null,
-                isHost: false,
-              };
-              setCricketSlots(slots);
-              sendMessageRef.current({ type: 'CRICKET_SLOTS_UPDATE', slots });
-            }
+          if (isHost) {
+            setCricketSlots((prev) => {
+              const moving = prev.find((s) => s.playerId === msg.playerId);
+              const target = prev.find(
+                (s) => s.team === msg.toTeam && s.slotIndex === msg.toSlot
+              );
+              if (!moving || !target || target.playerId !== null) return prev;
+              const next = prev.map((s) => {
+                if (s.team === moving.team && s.slotIndex === moving.slotIndex) {
+                  return { ...s, playerId: null, playerName: null, isHost: false };
+                }
+                if (s.team === msg.toTeam && s.slotIndex === msg.toSlot) {
+                  return {
+                    ...s,
+                    playerId: moving.playerId,
+                    playerName: moving.playerName,
+                    isHost: moving.isHost,
+                  };
+                }
+                return s;
+              });
+              peer.sendMessage({ type: 'CRICKET_SLOTS_UPDATE', slots: next });
+              return next;
+            });
           }
           break;
         }
 
         case 'CRICKET_SWAP_REQUEST': {
-          if (roleRef.current === 'host') {
-            pendingSwapsByIdRef.current[msg.request.requestId] = msg.request;
-          }
-          if (msg.request.toPlayerId === (roleRef.current === 'host' ? 'host' : myPeerIdRef.current)) {
+          if (isHost && msg.request.toPlayerId !== 'host') {
+            peer.sendMessage(msg, msg.request.toPlayerId);
+          } else if (msg.request.toPlayerId === localPlayerId) {
             setPendingSwapRequest(msg.request);
-          } else if (roleRef.current === 'host') {
-            sendMessageRef.current(msg, msg.request.toPlayerId);
           }
           break;
         }
 
         case 'CRICKET_SWAP_RESPONSE': {
-          if (roleRef.current === 'host') {
-            const req = pendingSwapsByIdRef.current[msg.requestId];
-            delete pendingSwapsByIdRef.current[msg.requestId];
-            if (msg.accepted && req) {
-              const nextSlots = cricketSlotsRef.current.map((s) => ({ ...s }));
-              const idxA = nextSlots.findIndex(
-                (s) => s.team === req.fromTeam && s.slotIndex === req.fromSlot
-              );
-              const idxB = nextSlots.findIndex(
-                (s) => s.team === req.toTeam && s.slotIndex === req.toSlot
-              );
-              if (idxA >= 0 && idxB >= 0) {
-                const slotA = nextSlots[idxA];
-                const slotB = nextSlots[idxB];
-                nextSlots[idxA] = {
-                  ...slotA,
-                  playerId: slotB.playerId,
-                  playerName: slotB.playerName,
-                  isHost: slotB.isHost,
-                };
-                nextSlots[idxB] = {
-                  ...slotB,
-                  playerId: slotA.playerId,
-                  playerName: slotA.playerName,
-                  isHost: slotA.isHost,
-                };
-                setCricketSlots(nextSlots);
-                sendMessageRef.current({
-                  type: 'CRICKET_SLOTS_UPDATE',
-                  slots: nextSlots,
-                });
-              }
-            }
-            sendMessageRef.current(msg);
+          if (isHost) {
+            peer.broadcastExcept(msg, fromPeerId);
           }
-          if (!msg.accepted) {
-            setSwapStatusBanner('Team swap request declined.');
-            registerTimeout(() => setSwapStatusBanner(null), 2600);
-          }
+          setPendingSwapRequest((cur) => {
+            if (cur && cur.requestId === msg.requestId) return null;
+            return cur;
+          });
+          setSwapStatusBanner(
+            msg.accepted ? 'Team swap accepted!' : 'Team swap declined.'
+          );
+          scheduleTimeout(() => setSwapStatusBanner(null), 2600);
           break;
         }
 
         case 'FULL_STATE_SYNC': {
-          if (roleRef.current === 'guest') {
-            clearAllGameTimers();
-            setPendingHandoverRequest(null);
-            setPendingSwapRequest(null);
-            setAskPending(false);
+          if (!isHost) {
             setActiveGame(msg.activeGame);
+            if (msg.players) setRoomRoster(msg.players);
             if (msg.cricketTeamMode) setCricketTeamMode(msg.cricketTeamMode);
             if (msg.soccerTeamMode) setSoccerTeamMode(msg.soccerTeamMode);
             if (msg.dotsTeamMode) setDotsTeamMode(msg.dotsTeamMode);
@@ -646,227 +1052,204 @@ export function App() {
             if (msg.ludoMode) setLudoMode(msg.ludoMode);
             if (msg.sniper3dTeamMode) setSniper3dTeamMode(msg.sniper3dTeamMode);
             if (msg.cricketSlots) setCricketSlots(msg.cricketSlots);
-            setCricketMatch(msg.cricketState);
-            setSoccerMatch(msg.soccerState);
-            setDotsMatch(msg.dotsState);
-            setBricksMatch(msg.bricksState);
-            setLudoMatch(msg.ludoState);
-            setSniper3dMatch(msg.sniper3dState ?? null);
-            if (msg.sniper3dState) {
-              const pMap: Record<string, { x: number; z: number; yaw: number }> = {};
-              msg.sniper3dState.soldiers.forEach((s) => {
-                pMap[s.id] = { x: s.x, z: s.z, yaw: s.yaw };
-              });
-              sniper3dPositionsRef.current = pMap;
+
+            const hasAnyState = Boolean(
+              msg.cricketState ||
+                msg.soccerState ||
+                msg.dotsState ||
+                msg.bricksState ||
+                msg.ludoState ||
+                msg.sniper3dState
+            );
+            if (!hasAnyState) {
+              resetActiveMatchesLocally();
+            } else {
+              setCricketMatch(msg.cricketState);
+              setSoccerMatch(msg.soccerState);
+              setDotsMatch(msg.dotsState);
+              setBricksMatch(msg.bricksState);
+              setLudoMatch(msg.ludoState);
+              setSniper3dMatch(msg.sniper3dState ?? null);
             }
           }
           break;
         }
 
         case 'SWITCH_GAME': {
-          clearAllGameTimers();
-          setPendingHandoverRequest(null);
-          setPendingSwapRequest(null);
-          setAskPending(false);
-          setLocalPick(null);
-          setLocalBricksSecret(null);
-          setActiveGame(msg.game);
-          setCricketMatch(msg.cricketState ?? null);
-          setSoccerMatch(msg.soccerState ?? null);
-          setDotsMatch(msg.dotsState ?? null);
-          setBricksMatch(msg.bricksState ?? null);
-          setLudoMatch(msg.ludoState ?? null);
-          setSniper3dMatch(msg.sniper3dState ?? null);
-          if (msg.sniper3dState) {
-            const pMap: Record<string, { x: number; z: number; yaw: number }> = {};
-            msg.sniper3dState.soldiers.forEach((s) => {
-              pMap[s.id] = { x: s.x, z: s.z, yaw: s.yaw };
-            });
-            sniper3dPositionsRef.current = pMap;
-          } else {
-            sniper3dPositionsRef.current = {};
+          if (!isHost) {
+            resetActiveMatchesLocally();
+            setActiveGame(msg.game);
+            setCricketMatch(msg.cricketState ?? null);
+            setSoccerMatch(msg.soccerState ?? null);
+            setDotsMatch(msg.dotsState ?? null);
+            setBricksMatch(msg.bricksState ?? null);
+            setLudoMatch(msg.ludoState ?? null);
+            setSniper3dMatch(msg.sniper3dState ?? null);
           }
           break;
         }
 
-        // Chat
         case 'CHAT_MESSAGE': {
-          appendChatMessage(msg.message, true);
-          if (roleRef.current === 'host') {
-            broadcastExceptRef.current(msg, fromPeerId);
+          if (isHost) {
+            peer.broadcastExcept(msg, fromPeerId);
           }
+          soundEngine.playChatPop();
+          appendChatMessage(msg.message);
           break;
         }
 
-        // Universal Turn Handover
+        // ---- 2v2 SHARED TURN HANDOVER & PLAY-AI-TURN ----
         case 'TURN_HANDOVER_REQUEST': {
-          if (roleRef.current === 'host') {
-            pendingHandoversByIdRef.current[msg.request.requestId] = msg.request;
-          }
-          const myId = roleRef.current === 'host' ? 'host' : myPeerIdRef.current;
-          if (msg.request.toPlayerId === myId) {
+          if (isHost && msg.request.toPlayerId !== 'host') {
+            peer.sendMessage(msg, msg.request.toPlayerId);
+          } else if (msg.request.toPlayerId === localPlayerId) {
             setPendingHandoverRequest(msg.request);
-          } else if (roleRef.current === 'host') {
-            sendMessageRef.current(msg, msg.request.toPlayerId);
           }
           break;
         }
 
         case 'TURN_HANDOVER_RESPONSE': {
-          if (roleRef.current === 'host') {
-            const req = pendingHandoversByIdRef.current[msg.requestId];
-            delete pendingHandoversByIdRef.current[msg.requestId];
-            sendMessageRef.current(msg);
-            if (msg.accepted && req) {
+          if (isHost) {
+            // Host updates active override on whichever game is running
+            if (msg.accepted && pendingHandoverRequest) {
+              const req = pendingHandoverRequest;
               if (req.game === 'cricket' && cricketMatchRef.current) {
-                const curr = cricketMatchRef.current;
-                const isBatTeam =
-                  (req.team === 'A' ? 'host' : 'guest') === curr.battingSide;
-                const next: MatchState = {
-                  ...curr,
-                  strikerId: isBatTeam ? req.fromPlayerId : curr.strikerId,
-                  nonStrikerId: isBatTeam ? curr.strikerId : curr.nonStrikerId,
-                  activeBowlerId: !isBatTeam ? req.fromPlayerId : curr.activeBowlerId,
+                const updated: MatchState = {
+                  ...cricketMatchRef.current,
+                  strikerId:
+                    cricketMatchRef.current.battingSide ===
+                    (req.team === 'A' ? 'host' : 'guest')
+                      ? req.fromPlayerId
+                      : cricketMatchRef.current.strikerId,
+                  activeBowlerId:
+                    cricketMatchRef.current.battingSide !==
+                    (req.team === 'A' ? 'host' : 'guest')
+                      ? req.fromPlayerId
+                      : cricketMatchRef.current.activeBowlerId,
                 };
-                setCricketMatch(next);
-                sendMessageRef.current({ type: 'CRICKET_STATE_SYNC', state: next });
+                setCricketMatch(updated);
+                peer.sendMessage({ type: 'CRICKET_STATE_SYNC', state: updated });
               } else if (req.game === 'soccer' && soccerMatchRef.current) {
-                const next = {
+                const updated = {
                   ...soccerMatchRef.current,
                   activeTurnPlayerId: req.fromPlayerId,
                 };
-                setSoccerMatch(next);
-                sendMessageRef.current({ type: 'SOCCER_STATE_SYNC', state: next });
+                setSoccerMatch(updated);
+                peer.sendMessage({ type: 'SOCCER_STATE_SYNC', state: updated });
               } else if (req.game === 'dots' && dotsMatchRef.current) {
-                const next = {
+                const updated = {
                   ...dotsMatchRef.current,
                   activeTurnPlayerId: req.fromPlayerId,
                 };
-                setDotsMatch(next);
-                sendMessageRef.current({ type: 'DOTS_STATE_SYNC', state: next });
+                setDotsMatch(updated);
+                peer.sendMessage({ type: 'DOTS_STATE_SYNC', state: updated });
               } else if (req.game === 'bricks' && bricksMatchRef.current) {
-                const next = {
+                const updated = {
                   ...bricksMatchRef.current,
                   activeTurnPlayerId: req.fromPlayerId,
                 };
-                setBricksMatch(next);
-                sendMessageRef.current({ type: 'BRICKS_STATE_SYNC', state: next });
+                setBricksMatch(updated);
+                peer.sendMessage({ type: 'BRICKS_STATE_SYNC', state: updated });
               } else if (req.game === 'ludo' && ludoMatchRef.current) {
-                const next = {
+                const updated = {
                   ...ludoMatchRef.current,
                   activeTurnOverridePlayerId: req.fromPlayerId,
                 };
-                setLudoMatch(next);
-                sendMessageRef.current({ type: 'LUDO_STATE_SYNC', state: next });
+                setLudoMatch(updated);
+                peer.sendMessage({ type: 'LUDO_STATE_SYNC', state: updated });
               } else if (req.game === 'sniper3d' && sniper3dMatchRef.current) {
-                const next: Sniper3DMatchState = {
+                const updated = {
                   ...sniper3dMatchRef.current,
                   activeTurnOverridePlayerId: req.fromPlayerId,
-                  bannerText: `${req.fromPlayerName} took the shot — Aim & FIRE!`,
-                  bannerTone: req.team === 'A' ? 'cyan' : 'purple',
                 };
-                setSniper3dMatch(next);
-                sendMessageRef.current({ type: 'SNIPER3D_STATE_SYNC', state: next });
+                setSniper3dMatch(updated);
+                peer.sendMessage({ type: 'SNIPER3D_STATE_SYNC', state: updated });
               }
             }
           }
           setAskPending(false);
+          setPendingHandoverRequest(null);
           break;
         }
 
         case 'PLAY_AI_TURN': {
-          if (roleRef.current === 'host') {
-            if (msg.game === 'cricket' && cricketMatchRef.current) {
-              const curr = cricketMatchRef.current;
-              const isBatterAI = curr.teamPlayers?.find(
-                (p) => p.id === curr.strikerId
-              )?.isAI;
-              const isBowlerAI = curr.teamPlayers?.find(
-                (p) => p.id === curr.activeBowlerId
-              )?.isAI;
-              const teamOfPlayer = curr.teamPlayers?.find(
-                (p) => p.id === msg.playerId
-              )?.team;
-              const batTeam: TeamId = curr.battingSide === 'host' ? 'A' : 'B';
-              const next = { ...curr };
-              if (teamOfPlayer === batTeam && isBatterAI) {
-                next.batForAITakeover = true;
-              } else if (teamOfPlayer && teamOfPlayer !== batTeam && isBowlerAI) {
-                next.bowlForAITakeover = true;
-              }
-              setCricketMatch(next);
-              sendMessageRef.current({ type: 'CRICKET_STATE_SYNC', state: next });
-            } else if (msg.game === 'soccer' && soccerMatchRef.current) {
-              const next = {
+          if (isHost) {
+            if (msg.game === 'soccer' && soccerMatchRef.current) {
+              const updated = {
                 ...soccerMatchRef.current,
                 aiTakeoverPlayerId: msg.playerId,
               };
-              setSoccerMatch(next);
-              sendMessageRef.current({ type: 'SOCCER_STATE_SYNC', state: next });
+              setSoccerMatch(updated);
+              peer.sendMessage({ type: 'SOCCER_STATE_SYNC', state: updated });
             } else if (msg.game === 'dots' && dotsMatchRef.current) {
-              const next = {
+              const updated = {
                 ...dotsMatchRef.current,
                 aiTakeoverPlayerId: msg.playerId,
               };
-              setDotsMatch(next);
-              sendMessageRef.current({ type: 'DOTS_STATE_SYNC', state: next });
+              setDotsMatch(updated);
+              peer.sendMessage({ type: 'DOTS_STATE_SYNC', state: updated });
             } else if (msg.game === 'bricks' && bricksMatchRef.current) {
-              const next = {
+              const updated = {
                 ...bricksMatchRef.current,
                 aiTakeoverPlayerId: msg.playerId,
               };
-              setBricksMatch(next);
-              sendMessageRef.current({ type: 'BRICKS_STATE_SYNC', state: next });
+              setBricksMatch(updated);
+              peer.sendMessage({ type: 'BRICKS_STATE_SYNC', state: updated });
             } else if (msg.game === 'ludo' && ludoMatchRef.current) {
-              const next = {
+              const updated = {
                 ...ludoMatchRef.current,
                 aiTakeoverPlayerId: msg.playerId,
               };
-              setLudoMatch(next);
-              sendMessageRef.current({ type: 'LUDO_STATE_SYNC', state: next });
+              setLudoMatch(updated);
+              peer.sendMessage({ type: 'LUDO_STATE_SYNC', state: updated });
             } else if (msg.game === 'sniper3d' && sniper3dMatchRef.current) {
-              const curr = sniper3dMatchRef.current;
-              if (curr.phase === 'AIM_SHOOT') {
-                const next = {
-                  ...curr,
-                  aiTakeoverPlayerId: msg.playerId,
-                  bannerText: 'Teammate took over AI shot — Drag to aim & FIRE!',
-                  bannerTone: 'cyan' as const,
-                };
-                setSniper3dMatch(next);
-                sendMessageRef.current({ type: 'SNIPER3D_STATE_SYNC', state: next });
-              }
+              const updated = {
+                ...sniper3dMatchRef.current,
+                aiTakeoverPlayerId: msg.playerId,
+              };
+              setSniper3dMatch(updated);
+              peer.sendMessage({ type: 'SNIPER3D_STATE_SYNC', state: updated });
             }
           }
           break;
         }
 
-        // ===========================
-        // CRICKET MESSAGES
-        // ===========================
+        // ---- HAND CRICKET ----
         case 'CRICKET_STATE_SYNC': {
-          setCricketMatch(msg.state);
+          if (!isHost) {
+            setCricketMatch(msg.state);
+          }
           break;
         }
+
         case 'CRICKET_BAT_FOR_AI': {
-          if (roleRef.current === 'host' && cricketMatchRef.current) {
-            const next = { ...cricketMatchRef.current, batForAITakeover: msg.enabled };
-            setCricketMatch(next);
-            sendMessageRef.current({ type: 'CRICKET_STATE_SYNC', state: next });
+          if (isHost && cricketMatchRef.current) {
+            const updated: MatchState = {
+              ...cricketMatchRef.current,
+              batForAITakeover: msg.enabled,
+            };
+            setCricketMatch(updated);
+            peer.sendMessage({ type: 'CRICKET_STATE_SYNC', state: updated });
           }
           break;
         }
+
         case 'CRICKET_BOWL_FOR_AI': {
-          if (roleRef.current === 'host' && cricketMatchRef.current) {
-            const next = { ...cricketMatchRef.current, bowlForAITakeover: msg.enabled };
-            setCricketMatch(next);
-            sendMessageRef.current({ type: 'CRICKET_STATE_SYNC', state: next });
+          if (isHost && cricketMatchRef.current) {
+            const updated: MatchState = {
+              ...cricketMatchRef.current,
+              bowlForAITakeover: msg.enabled,
+            };
+            setCricketMatch(updated);
+            peer.sendMessage({ type: 'CRICKET_STATE_SYNC', state: updated });
           }
           break;
         }
+
         case 'TOSS_CALL': {
-          if (roleRef.current === 'host' && cricketMatchRef.current) {
-            const next: MatchState = {
+          if (isHost && cricketMatchRef.current) {
+            soundEngine.playTap();
+            const updated: MatchState = {
               ...cricketMatchRef.current,
               toss: {
                 ...cricketMatchRef.current.toss,
@@ -874,525 +1257,580 @@ export function App() {
                 guestCall: msg.call,
               },
             };
-            setCricketMatch(next);
-            sendMessageRef.current({ type: 'CRICKET_STATE_SYNC', state: next });
+            setCricketMatch(updated);
+            peer.sendMessage({ type: 'CRICKET_STATE_SYNC', state: updated });
           }
-          break;
-        }
-        case 'TOSS_DECISION': {
-          if (roleRef.current === 'host' && cricketMatchRef.current) {
-            const curr = cricketMatchRef.current;
-            const roles =
-              curr.teamMode === '2v2' && curr.teamPlayers
-                ? assign2v2InningsPlayers(curr.teamPlayers, msg.firstBatterSide)
-                : undefined;
-            const next: MatchState = {
-              ...curr,
-              phase: 'PLAYING',
-              battingSide: msg.firstBatterSide,
-              strikerId: roles?.strikerId ?? curr.strikerId,
-              nonStrikerId: roles?.nonStrikerId ?? curr.nonStrikerId,
-              activeBowlerId: roles?.activeBowlerId ?? curr.activeBowlerId,
-              toss: { ...curr.toss, firstBatterSide: msg.firstBatterSide },
-            };
-            setCricketMatch(next);
-            sendMessageRef.current({ type: 'CRICKET_STATE_SYNC', state: next });
-          }
-          break;
-        }
-        case 'PICK_SUBMIT': {
-          if (roleRef.current === 'host' && cricketMatchRef.current) {
-            const curr = cricketMatchRef.current;
-            const senderId = msg.playerId || fromPeerId;
-            const senderPlayer = curr.teamPlayers?.find((p) => p.id === senderId);
-            const senderSide: PlayerSide =
-              curr.teamMode === '2v2' && senderPlayer
-                ? senderPlayer.team === 'A'
-                  ? 'host'
-                  : 'guest'
-                : 'guest';
-            if (senderSide === 'host') {
-              cricketPicksRef.current.host = msg.value;
-            } else {
-              cricketPicksRef.current.guest = msg.value;
-            }
-            const next = {
-              ...curr,
-              hostLocked: senderSide === 'host' ? true : curr.hostLocked,
-              guestLocked: senderSide === 'guest' ? true : curr.guestLocked,
-            };
-            setCricketMatch(next);
-            sendMessageRef.current({ type: 'CRICKET_STATE_SYNC', state: next });
-          }
-          break;
-        }
-        case 'START_NEXT_INNINGS': {
-          if (roleRef.current === 'host' && cricketMatchRef.current) {
-            cricketPicksRef.current = { host: null, guest: null };
-            setLocalPick(null);
-            const next = transitionToNextInnings(cricketMatchRef.current);
-            setCricketMatch(next);
-            sendMessageRef.current({ type: 'CRICKET_STATE_SYNC', state: next });
-          }
-          break;
-        }
-        case 'REMATCH_READY': {
-          if (roleRef.current === 'host' && cricketMatchRef.current) {
-            const curr = cricketMatchRef.current;
-            const pid = msg.playerId || fromPeerId;
-            const readyIds = Array.from(
-              new Set([...(curr.rematchReadyIds ?? []), pid])
-            );
-            const humans =
-              curr.teamMode === '2v2' && curr.teamPlayers
-                ? curr.teamPlayers.filter((p) => !p.isAI).map((p) => p.id)
-                : ['host', ...Object.keys(peerNamesRef.current).slice(0, 1)];
-            const allReady = humans.every((id) => readyIds.includes(id));
-            if (allReady) {
-              cricketPicksRef.current = { host: null, guest: null };
-              setLocalPick(null);
-              const fresh = createRematchState(curr);
-              setCricketMatch(fresh);
-              sendMessageRef.current({ type: 'REMATCH_START', state: fresh });
-            } else {
-              const next = {
-                ...curr,
-                rematchReadyIds: readyIds,
-                guestRematchReady: msg.side === 'guest' ? true : curr.guestRematchReady,
-                hostRematchReady: msg.side === 'host' ? true : curr.hostRematchReady,
-              };
-              setCricketMatch(next);
-              sendMessageRef.current({ type: 'CRICKET_STATE_SYNC', state: next });
-            }
-          }
-          break;
-        }
-        case 'REMATCH_START': {
-          cricketPicksRef.current = { host: null, guest: null };
-          setLocalPick(null);
-          setCricketMatch(msg.state);
           break;
         }
 
-        // ===========================
-        // FLICK SOCCER MESSAGES
-        // ===========================
-        case 'SOCCER_SHOT': {
-          if (roleRef.current === 'host') {
-            broadcastExceptRef.current(msg, fromPeerId);
+        case 'TOSS_FLIP_START': {
+          if (!isHost && cricketMatchRef.current) {
+            soundEngine.playCoinFlip();
+            setCricketMatch((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    toss: {
+                      ...prev.toss,
+                      stage: 'FLIPPING',
+                      coinResult: msg.coinResult,
+                      winnerSide: msg.winnerSide,
+                    },
+                  }
+                : prev
+            );
           }
-          setIncomingSoccerShot({
+          break;
+        }
+
+        case 'TOSS_DECISION': {
+          if (isHost && cricketMatchRef.current) {
+            const cur = cricketMatchRef.current;
+            const updated = startCricketMatchFromToss(cur, msg.firstBatterSide);
+            setCricketMatch(updated);
+            peer.sendMessage({ type: 'CRICKET_STATE_SYNC', state: updated });
+          }
+          break;
+        }
+
+        case 'PICK_LOCKED': {
+          if (!isHost) {
+            setCricketMatch((prev) => {
+              if (!prev) return prev;
+              const side = msg.lockedSide ?? 'host';
+              return {
+                ...prev,
+                hostLocked: side === 'host' ? true : prev.hostLocked,
+                guestLocked: side === 'guest' ? true : prev.guestLocked,
+              };
+            });
+          }
+          break;
+        }
+
+        case 'PICK_SUBMIT': {
+          if (isHost && cricketMatchRef.current) {
+            const cur = cricketMatchRef.current;
+            const senderId = msg.playerId || fromPeerId;
+            const side = getLocalCricketSide(cur, senderId, 'guest');
+            trySubmitCricketPickOnHost(side, msg.value);
+          }
+          break;
+        }
+
+        case 'BALL_RESOLVED': {
+          if (!isHost) {
+            setCricketLocalPick(null);
+            setCricketMatch(msg.nextState);
+            if (msg.nextState.phase === 'MATCH_OVER') {
+              const mySide = getLocalCricketSide(
+                msg.nextState,
+                localPlayerId,
+                'guest'
+              );
+              if (msg.nextState.winnerSide === mySide) soundEngine.playVictory();
+              else if (msg.nextState.winnerSide !== 'TIE') soundEngine.playDefeat();
+            }
+          }
+          break;
+        }
+
+        case 'START_NEXT_INNINGS': {
+          if (isHost && cricketMatchRef.current) {
+            const next = transitionToNextInnings(cricketMatchRef.current);
+            cricketPicksRef.current = {
+              ballNumber: next.ballLog.length,
+              host: null,
+              guest: null,
+            };
+            setCricketLocalPick(null);
+            setCricketMatch(next);
+            peer.sendMessage({ type: 'CRICKET_STATE_SYNC', state: next });
+          }
+          break;
+        }
+
+        case 'REMATCH_READY': {
+          if (isHost && cricketMatchRef.current) {
+            const cur = cricketMatchRef.current;
+            const pid = msg.playerId || fromPeerId;
+            const nextReady = Array.from(
+              new Set([...(cur.rematchReadyIds ?? []), pid])
+            );
+            const humans =
+              cur.teamMode === '2v2' && cur.teamPlayers
+                ? cur.teamPlayers.filter((p) => !p.isAI).map((p) => p.id)
+                : ['host', ...Array.from(guestPeersRef.current.keys())];
+            const allReady = humans.every((id) => nextReady.includes(id));
+
+            if (allReady) {
+              const fresh = createRematchState(cur);
+              cricketPicksRef.current = { ballNumber: 0, host: null, guest: null };
+              setCricketLocalPick(null);
+              setCricketMatch(fresh);
+              peer.sendMessage({ type: 'REMATCH_START', state: fresh });
+            } else {
+              const updated: MatchState = {
+                ...cur,
+                rematchReadyIds: nextReady,
+                hostRematchReady: nextReady.includes('host'),
+                guestRematchReady: nextReady.some((id) => id !== 'host'),
+              };
+              setCricketMatch(updated);
+              peer.sendMessage({ type: 'CRICKET_STATE_SYNC', state: updated });
+            }
+          }
+          break;
+        }
+
+        case 'REMATCH_START': {
+          if (!isHost) {
+            setCricketLocalPick(null);
+            setCricketMatch(msg.state);
+          }
+          break;
+        }
+
+        // ---- FLICK SOCCER ----
+        case 'SOCCER_SHOT': {
+          if (isHost) {
+            peer.broadcastExcept(msg, fromPeerId);
+          }
+          setSoccerIncomingShot({
             shotId: msg.shotId,
             shooterSide: msg.shooterSide,
             puckIndex: msg.puckIndex,
             vx: msg.vx,
             vy: msg.vy,
           });
+          setSoccerMatch((prev) =>
+            prev ? { ...prev, phase: 'SIMULATING' } : prev
+          );
           break;
         }
+
+        case 'SOCCER_SNAPSHOT': {
+          if (!isHost) {
+            setSoccerMatch((prev) => {
+              if (!prev) return prev;
+              const nextActivePlayer =
+                prev.teamMode === '2v2' && msg.turnSlotIndex !== undefined
+                  ? getPlayerAtTurnSlot(prev.teamPlayers, msg.turnSlotIndex)
+                  : undefined;
+              return {
+                ...prev,
+                pucks: msg.pucks,
+                ball: msg.ball,
+                hostScore: msg.hostScore,
+                guestScore: msg.guestScore,
+                turnSide: msg.turnSide,
+                turnSlotIndex: msg.turnSlotIndex ?? prev.turnSlotIndex,
+                activeTurnPlayerId:
+                  msg.activeTurnPlayerId ?? nextActivePlayer?.id,
+                aiTakeoverPlayerId: null,
+                phase: msg.phase,
+                lastGoalBy: msg.lastGoalBy,
+                winnerSide: msg.winnerSide,
+              };
+            });
+          }
+          break;
+        }
+
+        case 'SOCCER_TURN_TIMEOUT': {
+          if (!isHost) {
+            setSoccerMatch((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    turnSide: msg.nextTurnSide,
+                    turnSlotIndex: msg.nextTurnSlotIndex ?? prev.turnSlotIndex,
+                    activeTurnPlayerId:
+                      msg.nextActiveTurnPlayerId ?? prev.activeTurnPlayerId,
+                    aiTakeoverPlayerId: null,
+                    phase: 'AIMING',
+                  }
+                : prev
+            );
+          }
+          break;
+        }
+
+        case 'SOCCER_KICKOFF_RESET': {
+          if (!isHost) {
+            setSoccerMatch((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    phase: 'AIMING',
+                    turnSide: msg.kickOffSide,
+                    turnSlotIndex: msg.turnSlotIndex ?? prev.turnSlotIndex,
+                    activeTurnPlayerId:
+                      msg.activeTurnPlayerId ?? prev.activeTurnPlayerId,
+                    aiTakeoverPlayerId: null,
+                    pucks: msg.pucks,
+                    ball: msg.ball,
+                  }
+                : prev
+            );
+          }
+          break;
+        }
+
         case 'SOCCER_STATE_SYNC': {
-          setSoccerMatch(msg.state);
+          if (!isHost) setSoccerMatch(msg.state);
           break;
         }
+
         case 'SOCCER_REMATCH_READY': {
-          if (roleRef.current === 'host' && soccerMatchRef.current) {
-            const curr = soccerMatchRef.current;
+          if (isHost && soccerMatchRef.current) {
+            const cur = soccerMatchRef.current;
             const pid = msg.playerId || fromPeerId;
-            const readyIds = Array.from(
-              new Set([...(curr.rematchReadyIds ?? []), pid])
+            const nextReady = Array.from(
+              new Set([...(cur.rematchReadyIds ?? []), pid])
             );
             const humans =
-              curr.teamMode === '2v2' && curr.teamPlayers
-                ? curr.teamPlayers.filter((p) => !p.isAI).map((p) => p.id)
-                : ['host', ...Object.keys(peerNamesRef.current).slice(0, 1)];
-            if (humans.every((id) => readyIds.includes(id))) {
+              cur.teamMode === '2v2' && cur.teamPlayers
+                ? cur.teamPlayers.filter((p) => !p.isAI).map((p) => p.id)
+                : ['host', ...Array.from(guestPeersRef.current.keys())];
+            if (humans.every((id) => nextReady.includes(id))) {
               const fresh = createInitialSoccerState({
-                mode: curr.mode,
-                teamMode: curr.teamMode,
-                teamSlots: cricketSlotsRef.current,
-                aiDifficulty: curr.aiDifficulty,
-                targetGoals: curr.targetGoals,
-                hostName: playerNameRef.current || 'Player 1',
-                guestName: Object.values(peerNamesRef.current)[0] || 'Opponent',
+                mode: cur.mode,
+                teamMode: cur.teamMode,
+                teamSlots: cricketSlots,
+                aiDifficulty: cur.aiDifficulty,
+                targetGoals: cur.targetGoals,
+                hostName: playerName.trim() || 'Host',
+                guestName: opponentDisplayName || 'Opponent',
               });
               setSoccerMatch(fresh);
-              sendMessageRef.current({ type: 'SOCCER_REMATCH_START', state: fresh });
+              peer.sendMessage({ type: 'SOCCER_REMATCH_START', state: fresh });
             } else {
-              const next = {
-                ...curr,
-                rematchReadyIds: readyIds,
-                guestRematchReady: msg.side === 'guest' ? true : curr.guestRematchReady,
-                hostRematchReady: msg.side === 'host' ? true : curr.hostRematchReady,
+              const updated: SoccerMatchState = {
+                ...cur,
+                rematchReadyIds: nextReady,
+                hostRematchReady: nextReady.includes('host'),
+                guestRematchReady: nextReady.some((id) => id !== 'host'),
               };
-              setSoccerMatch(next);
-              sendMessageRef.current({ type: 'SOCCER_STATE_SYNC', state: next });
+              setSoccerMatch(updated);
+              peer.sendMessage({ type: 'SOCCER_STATE_SYNC', state: updated });
             }
           }
-          break;
-        }
-        case 'SOCCER_REMATCH_START': {
-          setSoccerMatch(msg.state);
           break;
         }
 
-        // ===========================
-        // DOTS & BOXES MESSAGES
-        // ===========================
+        case 'SOCCER_REMATCH_START': {
+          if (!isHost) setSoccerMatch(msg.state);
+          break;
+        }
+
+        // ---- DOTS & BOXES ----
         case 'DOTS_MOVE': {
-          if (roleRef.current === 'host' && dotsMatchRef.current) {
-            const curr = dotsMatchRef.current;
-            const res = applyDotsMove(curr, msg.orientation, msg.index, msg.side);
+          if (isHost && dotsMatchRef.current) {
+            const cur = dotsMatchRef.current;
+            const res = applyDotsMove(cur, msg.orientation, msg.index, msg.side);
             if (res) {
+              if (res.capturedCount > 0) {
+                soundEngine.playDotsCapture(
+                  res.capturedCount,
+                  res.nextState.bonusStreak
+                );
+              } else {
+                soundEngine.playDotsLine();
+              }
               setDotsMatch(res.nextState);
-              sendMessageRef.current({ type: 'DOTS_STATE_SYNC', state: res.nextState });
+              peer.sendMessage({ type: 'DOTS_STATE_SYNC', state: res.nextState });
             }
           }
           break;
         }
+
         case 'DOTS_STATE_SYNC': {
-          setDotsMatch(msg.state);
+          if (!isHost) setDotsMatch(msg.state);
           break;
         }
+
         case 'DOTS_REMATCH_READY': {
-          if (roleRef.current === 'host' && dotsMatchRef.current) {
-            const curr = dotsMatchRef.current;
+          if (isHost && dotsMatchRef.current) {
+            const cur = dotsMatchRef.current;
             const pid = msg.playerId || fromPeerId;
-            const readyIds = Array.from(
-              new Set([...(curr.rematchReadyIds ?? []), pid])
+            const nextReady = Array.from(
+              new Set([...(cur.rematchReadyIds ?? []), pid])
             );
             const humans =
-              curr.teamMode === '2v2' && curr.teamPlayers
-                ? curr.teamPlayers.filter((p) => !p.isAI).map((p) => p.id)
-                : ['host', ...Object.keys(peerNamesRef.current).slice(0, 1)];
-            if (humans.every((id) => readyIds.includes(id))) {
+              cur.teamMode === '2v2' && cur.teamPlayers
+                ? cur.teamPlayers.filter((p) => !p.isAI).map((p) => p.id)
+                : ['host', ...Array.from(guestPeersRef.current.keys())];
+            if (humans.every((id) => nextReady.includes(id))) {
               const fresh = createInitialDotsState({
-                mode: curr.mode,
-                teamMode: curr.teamMode,
-                teamSlots: cricketSlotsRef.current,
-                aiDifficulty: curr.aiDifficulty,
-                gridSize: curr.gridSize,
-                hostName: playerNameRef.current || 'Player 1',
-                guestName: Object.values(peerNamesRef.current)[0] || 'Opponent',
+                mode: cur.mode,
+                teamMode: cur.teamMode,
+                teamSlots: cricketSlots,
+                aiDifficulty: cur.aiDifficulty,
+                gridSize: cur.gridSize,
+                hostName: playerName.trim() || 'Host',
+                guestName: opponentDisplayName || 'Opponent',
               });
               setDotsMatch(fresh);
-              sendMessageRef.current({ type: 'DOTS_REMATCH_START', state: fresh });
+              peer.sendMessage({ type: 'DOTS_REMATCH_START', state: fresh });
             } else {
-              const next = {
-                ...curr,
-                rematchReadyIds: readyIds,
-                guestRematchReady: msg.side === 'guest' ? true : curr.guestRematchReady,
-                hostRematchReady: msg.side === 'host' ? true : curr.hostRematchReady,
+              const updated: DotsMatchState = {
+                ...cur,
+                rematchReadyIds: nextReady,
+                hostRematchReady: nextReady.includes('host'),
+                guestRematchReady: nextReady.some((id) => id !== 'host'),
               };
-              setDotsMatch(next);
-              sendMessageRef.current({ type: 'DOTS_STATE_SYNC', state: next });
+              setDotsMatch(updated);
+              peer.sendMessage({ type: 'DOTS_STATE_SYNC', state: updated });
             }
           }
           break;
         }
+
         case 'DOTS_REMATCH_START': {
-          setDotsMatch(msg.state);
+          if (!isHost) setDotsMatch(msg.state);
           break;
         }
 
-        // ===========================
-        // WORD BRICKS MESSAGES
-        // ===========================
+        // ---- WORD BRICKS ----
         case 'BRICKS_TEAM_SECRET_SYNC': {
-          if (msg.team === 'A') {
-            setBricksTeamASecret(msg.secret);
-          } else {
-            setBricksTeamBSecret(msg.secret);
-          }
-          if (roleRef.current === 'host' && bricksMatchRef.current) {
-            const curr = bricksMatchRef.current;
-            const nextHostReady = msg.team === 'A' ? true : curr.hostReady;
-            const nextGuestReady = msg.team === 'B' ? true : curr.guestReady;
-            const nextPhase =
-              nextHostReady && nextGuestReady ? 'PLAYING' : curr.phase;
-            const next: BricksMatchState = {
-              ...curr,
-              hostReady: nextHostReady,
-              guestReady: nextGuestReady,
-              phase: nextPhase,
-            };
-            setBricksMatch(next);
-            sendMessageRef.current({ type: 'BRICKS_STATE_SYNC', state: next });
+          if (isHost) {
+            if (msg.team === 'B') guestBricksSecretRef.current = msg.secret;
+            else hostBricksSecretRef.current = msg.secret;
+            setBricksMatch((prev) => {
+              if (!prev) return prev;
+              const next: BricksMatchState = {
+                ...prev,
+                hostReady: msg.team === 'A' ? true : prev.hostReady,
+                guestReady: msg.team === 'B' ? true : prev.guestReady,
+              };
+              if (next.hostReady && next.guestReady && next.phase === 'SETUP') {
+                next.phase = 'PLAYING';
+              }
+              peer.sendMessage({ type: 'BRICKS_STATE_SYNC', state: next });
+              return next;
+            });
           }
           break;
         }
+
         case 'BRICKS_SMASH_REQUEST': {
-          if (roleRef.current === 'host' && bricksMatchRef.current) {
-            const curr = bricksMatchRef.current;
-            const defenderSecret =
-              msg.attackerSide === 'host'
-                ? bricksTeamBSecretRef.current
-                : bricksTeamASecretRef.current;
-            if (!defenderSecret) break;
-            const revealed =
-              msg.attackerSide === 'host'
-                ? curr.guestRevealedSlots
-                : curr.hostRevealedSlots;
-            const evalRes = evaluateSmashAgainstSecret(
-              defenderSecret,
-              msg.brickIndex,
-              revealed
+          if (isHost) {
+            resolveBricksSmashOnHost(msg.attackerSide, msg.brickIndex);
+          }
+          break;
+        }
+
+        case 'BRICKS_SMASH_RESULT': {
+          if (!isHost) {
+            setBricksMatch((prev) =>
+              prev ? applyBricksSmashResult(prev, msg) : prev
             );
-            const next = applyBricksSmashResult(curr, {
-              attackerSide: msg.attackerSide,
-              brickIndex: msg.brickIndex,
-              hit: evalRes.hit,
-              letter: evalRes.letter,
-              letterIndex: evalRes.letterIndex,
-              isVictory: evalRes.isVictory,
-              defenderSecretWord: evalRes.isVictory ? defenderSecret.word : undefined,
-              defenderPlacements: evalRes.isVictory
-                ? defenderSecret.placements
-                : undefined,
-              seq: (curr.lastAction?.seq ?? 0) + 1,
-            });
-            setBricksMatch(next);
-            sendMessageRef.current({ type: 'BRICKS_STATE_SYNC', state: next });
+            if (msg.hit) soundEngine.playLetterFound();
+            else soundEngine.playBrickSmash();
           }
           break;
         }
+
         case 'BRICKS_GUESS_REQUEST': {
-          if (roleRef.current === 'host' && bricksMatchRef.current) {
-            const curr = bricksMatchRef.current;
-            const defenderSecret =
-              msg.attackerSide === 'host'
-                ? bricksTeamBSecretRef.current
-                : bricksTeamASecretRef.current;
-            if (!defenderSecret) break;
-            const correct =
-              msg.guess.trim().toUpperCase() === defenderSecret.word.toUpperCase();
-            const next = applyBricksGuessResult(curr, {
-              attackerSide: msg.attackerSide,
-              guess: msg.guess.trim().toUpperCase(),
-              correct,
-              defenderSecretWord: correct ? defenderSecret.word : undefined,
-              defenderPlacements: correct ? defenderSecret.placements : undefined,
-              seq: (curr.lastAction?.seq ?? 0) + 1,
-            });
-            setBricksMatch(next);
-            sendMessageRef.current({ type: 'BRICKS_STATE_SYNC', state: next });
+          if (isHost) {
+            resolveBricksGuessOnHost(msg.attackerSide, msg.guess);
           }
           break;
         }
-        case 'BRICKS_STATE_SYNC': {
-          setBricksMatch(msg.state);
+
+        case 'BRICKS_GUESS_RESULT': {
+          if (!isHost) {
+            setBricksMatch((prev) =>
+              prev ? applyBricksGuessResult(prev, msg) : prev
+            );
+            if (msg.correct) soundEngine.playVictory();
+            else soundEngine.playWrongGuess();
+          }
           break;
         }
+
+        case 'BRICKS_STATE_SYNC': {
+          if (!isHost) setBricksMatch(msg.state);
+          break;
+        }
+
         case 'BRICKS_REMATCH_READY': {
-          if (roleRef.current === 'host' && bricksMatchRef.current) {
-            const curr = bricksMatchRef.current;
+          if (isHost && bricksMatchRef.current) {
+            const cur = bricksMatchRef.current;
             const pid = msg.playerId || fromPeerId;
-            const readyIds = Array.from(
-              new Set([...(curr.rematchReadyIds ?? []), pid])
+            const nextReady = Array.from(
+              new Set([...(cur.rematchReadyIds ?? []), pid])
             );
             const humans =
-              curr.teamMode === '2v2' && curr.teamPlayers
-                ? curr.teamPlayers.filter((p) => !p.isAI).map((p) => p.id)
-                : ['host', ...Object.keys(peerNamesRef.current).slice(0, 1)];
-            if (humans.every((id) => readyIds.includes(id))) {
+              cur.teamMode === '2v2' && cur.teamPlayers
+                ? cur.teamPlayers.filter((p) => !p.isAI).map((p) => p.id)
+                : ['host', ...Array.from(guestPeersRef.current.keys())];
+            if (humans.every((id) => nextReady.includes(id))) {
+              hostBricksSecretRef.current = null;
+              guestBricksSecretRef.current = null;
               setLocalBricksSecret(null);
-              setBricksTeamASecret(null);
-              setBricksTeamBSecret(null);
               const fresh = createInitialBricksState({
-                mode: curr.mode,
-                teamMode: curr.teamMode,
-                teamSlots: cricketSlotsRef.current,
-                aiDifficulty: curr.aiDifficulty,
-                wordLength: curr.wordLength,
-                wordRule: curr.wordRule,
-                hostName: playerNameRef.current || 'Player 1',
-                guestName: Object.values(peerNamesRef.current)[0] || 'Opponent',
+                mode: cur.mode,
+                teamMode: cur.teamMode,
+                teamSlots: cricketSlots,
+                aiDifficulty: cur.aiDifficulty,
+                wordLength: cur.wordLength,
+                wordRule: cur.wordRule,
+                hostName: playerName.trim() || 'Host',
+                guestName: opponentDisplayName || 'Opponent',
               });
               if (fresh.guestReady) {
-                setBricksTeamBSecret(createAISecretSetup(curr.wordLength));
+                guestBricksSecretRef.current = createAISecretSetup(cur.wordLength);
               }
               if (fresh.hostReady) {
-                setBricksTeamASecret(createAISecretSetup(curr.wordLength));
+                hostBricksSecretRef.current = createAISecretSetup(cur.wordLength);
               }
               setBricksMatch(fresh);
-              sendMessageRef.current({ type: 'BRICKS_REMATCH_START', state: fresh });
+              peer.sendMessage({ type: 'BRICKS_REMATCH_START', state: fresh });
             } else {
-              const next = {
-                ...curr,
-                rematchReadyIds: readyIds,
-                guestRematchReady: msg.side === 'guest' ? true : curr.guestRematchReady,
-                hostRematchReady: msg.side === 'host' ? true : curr.hostRematchReady,
+              const updated: BricksMatchState = {
+                ...cur,
+                rematchReadyIds: nextReady,
+                hostRematchReady: nextReady.includes('host'),
+                guestRematchReady: nextReady.some((id) => id !== 'host'),
               };
-              setBricksMatch(next);
-              sendMessageRef.current({ type: 'BRICKS_STATE_SYNC', state: next });
+              setBricksMatch(updated);
+              peer.sendMessage({ type: 'BRICKS_STATE_SYNC', state: updated });
             }
           }
-          break;
-        }
-        case 'BRICKS_REMATCH_START': {
-          setLocalBricksSecret(null);
-          setBricksTeamASecret(null);
-          setBricksTeamBSecret(null);
-          setBricksMatch(msg.state);
           break;
         }
 
-        // ===========================
-        // LUDO MESSAGES
-        // ===========================
+        case 'BRICKS_REMATCH_START': {
+          if (!isHost) {
+            setLocalBricksSecret(null);
+            setBricksMatch(msg.state);
+          }
+          break;
+        }
+
+        // ---- LUDO ----
         case 'LUDO_ROLL_REQUEST': {
-          if (roleRef.current === 'host' && ludoMatchRef.current) {
-            const curr = ludoMatchRef.current;
-            const seat = curr.seats[curr.currentTurnIndex];
-            const allowedId =
-              curr.activeTurnOverridePlayerId ||
-              curr.aiTakeoverPlayerId ||
-              seat?.playerId;
-            if (allowedId === msg.playerId && curr.turnStep === 'ROLL') {
-              const dice = Math.floor(Math.random() * 6) + 1;
-              const next = applyLudoDiceRoll(curr, dice);
-              setLudoMatch(next);
-              sendMessageRef.current({ type: 'LUDO_STATE_SYNC', state: next });
-            }
+          if (isHost && ludoMatchRef.current) {
+            const cur = ludoMatchRef.current;
+            const dice = Math.floor(Math.random() * 6) + 1;
+            soundEngine.playDiceRattle();
+            const next = applyLudoDiceRoll(cur, dice);
+            setLudoMatch(next);
+            peer.sendMessage({ type: 'LUDO_STATE_SYNC', state: next });
           }
           break;
         }
+
         case 'LUDO_MOVE_REQUEST': {
-          if (roleRef.current === 'host' && ludoMatchRef.current) {
-            const curr = ludoMatchRef.current;
-            const seat = curr.seats[curr.currentTurnIndex];
-            const allowedId =
-              curr.activeTurnOverridePlayerId ||
-              curr.aiTakeoverPlayerId ||
-              seat?.playerId;
-            if (allowedId === msg.playerId && curr.turnStep === 'MOVE') {
-              const next = applyLudoTokenMove(curr, msg.tokenIndex);
-              setLudoMatch(next);
-              sendMessageRef.current({ type: 'LUDO_STATE_SYNC', state: next });
-            }
+          if (isHost && ludoMatchRef.current) {
+            const cur = ludoMatchRef.current;
+            const next = applyLudoTokenMove(cur, msg.tokenIndex);
+            if (next.lastEvent?.type === 'CAPTURE') soundEngine.playLudoCapture();
+            else if (next.lastEvent?.type === 'HOME') soundEngine.playLudoHome();
+            else if (next.lastEvent?.type === 'SAFE_STAR') soundEngine.playLudoSafeStar();
+            else soundEngine.playLudoHop();
+            setLudoMatch(next);
+            peer.sendMessage({ type: 'LUDO_STATE_SYNC', state: next });
           }
           break;
         }
+
         case 'LUDO_STATE_SYNC': {
-          setLudoMatch(msg.state);
+          if (!isHost) setLudoMatch(msg.state);
           break;
         }
+
         case 'LUDO_REMATCH_READY': {
-          if (roleRef.current === 'host' && ludoMatchRef.current) {
-            const curr = ludoMatchRef.current;
-            const readyIds = Array.from(
-              new Set([...curr.rematchReadyIds, msg.playerId])
+          if (isHost && ludoMatchRef.current) {
+            const cur = ludoMatchRef.current;
+            const nextReady = Array.from(
+              new Set([...cur.rematchReadyIds, msg.playerId])
             );
-            const humans = curr.seats
-              .filter((s) => !s.isAI)
-              .map((s) => s.playerId);
-            if (humans.every((id) => readyIds.includes(id))) {
-              const s = settingsRef.current;
-              const humansRoster = [
-                { id: 'host', name: playerNameRef.current || 'Host', isHost: true },
-                ...Object.entries(peerNamesRef.current).map(([id, name]) => ({
-                  id,
-                  name,
-                  isHost: false,
-                })),
-              ];
+            const humans = cur.seats.filter((s) => !s.isAI).map((s) => s.playerId);
+            if (humans.every((id) => nextReady.includes(id))) {
               const fresh = createInitialLudoState({
-                mode: 'online',
-                ludoMode: curr.ludoMode,
-                teamSlots: cricketSlotsRef.current,
-                hostName: playerNameRef.current || 'Host',
-                aiDifficulty: curr.aiDifficulty,
-                playerCount: curr.playerCount,
-                tokensPerPlayer: curr.tokensPerPlayer,
-                roster: buildRoomRoster(humansRoster, s.ludoPlayerCount),
+                mode: cur.mode,
+                ludoMode: cur.ludoMode,
+                teamSlots: cricketSlots,
+                hostName: playerName.trim() || 'Host',
+                aiDifficulty: cur.aiDifficulty,
+                playerCount: cur.playerCount,
+                tokensPerPlayer: cur.tokensPerPlayer,
+                roster: roomRoster,
               });
               setLudoMatch(fresh);
-              sendMessageRef.current({ type: 'LUDO_STATE_SYNC', state: fresh });
+              peer.sendMessage({ type: 'LUDO_STATE_SYNC', state: fresh });
             } else {
-              const next = { ...curr, rematchReadyIds: readyIds };
-              setLudoMatch(next);
-              sendMessageRef.current({ type: 'LUDO_STATE_SYNC', state: next });
+              const updated = { ...cur, rematchReadyIds: nextReady };
+              setLudoMatch(updated);
+              peer.sendMessage({ type: 'LUDO_STATE_SYNC', state: updated });
             }
           }
           break;
         }
 
-        // ===========================
-        // WALL SNIPER 3D MESSAGES
-        // ===========================
+        // ---- WALL SNIPER 3D ----
         case 'SNIPER3D_MOVE': {
-          if (roleRef.current === 'host' && sniper3dMatchRef.current) {
-            const curr = sniper3dMatchRef.current;
-            if (curr.phase !== 'REPOSITION') break;
-            const sol = curr.soldiers.find(
-              (s) => s.id === msg.unitId && s.playerId === msg.playerId && s.hp > 0
-            );
-            if (sol) {
-              sniper3dPositionsRef.current[msg.unitId] = {
-                x: msg.x,
-                z: msg.z,
-                yaw: msg.yaw,
-              };
-            }
+          if (isHost) {
+            sniperPositionsOverrideRef.current[msg.unitId] = {
+              x: msg.x,
+              z: msg.z,
+              yaw: msg.yaw,
+            };
           }
           break;
         }
+
         case 'SNIPER3D_POSITIONS': {
-          if (roleRef.current === 'guest') {
+          if (!isHost) {
             msg.positions.forEach((p) => {
-              sniper3dPositionsRef.current[p.id] = {
+              const soldier = sniper3dMatchRef.current?.soldiers.find(
+                (s) => s.id === p.id
+              );
+              // Keep local player's smooth client-predicted position during REPOSITION
+              if (soldier && soldier.playerId === localPlayerId) return;
+              sniperPositionsOverrideRef.current[p.id] = {
                 x: p.x,
                 z: p.z,
                 yaw: p.yaw,
               };
             });
-            setSniper3dMatch((prev) => {
-              if (!prev || prev.phase !== 'REPOSITION') return prev;
-              const prevSec = Math.ceil(prev.repositionRemainingMs / 1000);
-              const nextSec = Math.ceil(msg.remainingMs / 1000);
-              if (prevSec === nextSec && msg.remainingMs > 0) return prev;
-              return { ...prev, repositionRemainingMs: msg.remainingMs };
-            });
-          }
-          break;
-        }
-        case 'SNIPER3D_SHOT_REQUEST': {
-          if (roleRef.current === 'host' && sniper3dMatchRef.current) {
-            const curr = sniper3dMatchRef.current;
-            if (curr.phase !== 'AIM_SHOOT') break;
-            const active = curr.soldiers[curr.turnIndex];
-            if (!active || active.id !== msg.unitId) break;
-            const allowedId =
-              curr.activeTurnOverridePlayerId ||
-              curr.aiTakeoverPlayerId ||
-              active.playerId;
-            if (allowedId !== msg.playerId) break;
-
-            const next = computeAuthoritativeSniperShot(
-              curr,
-              msg.unitId,
-              msg.targetPoint
+            setSniper3dMatch((prev) =>
+              prev && prev.phase === 'REPOSITION'
+                ? { ...prev, repositionRemainingMs: msg.remainingMs }
+                : prev
             );
-            setSniper3dMatch(next);
-            if (next.lastShotEvent) {
-              sendMessageRef.current({
-                type: 'SNIPER3D_SHOT_FIRED',
-                shotEvent: next.lastShotEvent,
-                nextState: next,
-              });
-            }
           }
           break;
         }
+
+        case 'SNIPER3D_SHOT_REQUEST': {
+          if (isHost && sniper3dMatchRef.current) {
+            fireSniperShotOnHost(msg.unitId, msg.targetPoint);
+          }
+          break;
+        }
+
         case 'SNIPER3D_SHOT_FIRED': {
-          if (roleRef.current === 'guest') {
+          if (!isHost) {
+            msg.nextState.soldiers.forEach((s) => {
+              sniperPositionsOverrideRef.current[s.id] = {
+                x: s.x,
+                z: s.z,
+                yaw: s.yaw,
+              };
+            });
             setSniper3dMatch(msg.nextState);
           }
           break;
         }
+
         case 'SNIPER3D_STATE_SYNC': {
-          if (roleRef.current === 'guest') {
+          if (!isHost) {
             msg.state.soldiers.forEach((s) => {
-              sniper3dPositionsRef.current[s.id] = {
+              sniperPositionsOverrideRef.current[s.id] = {
                 x: s.x,
                 z: s.z,
                 yaw: s.yaw,
@@ -1402,54 +1840,45 @@ export function App() {
           }
           break;
         }
+
         case 'SNIPER3D_SKIP_REPOSITION': {
-          if (roleRef.current === 'host' && sniper3dMatchRef.current) {
-            const curr = sniper3dMatchRef.current;
-            if (curr.phase !== 'REPOSITION') break;
-            const syncedSoldiers = curr.soldiers.map((s) => {
-              const pos = sniper3dPositionsRef.current[s.id];
-              return pos ? { ...s, x: pos.x, z: pos.z, yaw: pos.yaw } : s;
+          if (isHost && sniper3dMatchRef.current?.phase === 'REPOSITION') {
+            setSniper3dMatch((prev) => {
+              if (!prev || prev.phase !== 'REPOSITION') return prev;
+              const skipped = stepSniper3DAiReposition(prev, 10);
+              peer.sendMessage({ type: 'SNIPER3D_STATE_SYNC', state: skipped });
+              return skipped;
             });
-            const next = enterSniper3DAimPhase({
-              ...curr,
-              soldiers: syncedSoldiers,
-            });
-            setSniper3dMatch(next);
-            sendMessageRef.current({ type: 'SNIPER3D_STATE_SYNC', state: next });
           }
           break;
         }
+
         case 'SNIPER3D_REMATCH_READY': {
-          if (roleRef.current === 'host' && sniper3dMatchRef.current) {
-            const curr = sniper3dMatchRef.current;
-            const readyIds = Array.from(
-              new Set([...curr.rematchReadyIds, msg.playerId])
+          if (isHost && sniper3dMatchRef.current) {
+            const cur = sniper3dMatchRef.current;
+            const nextReady = Array.from(
+              new Set([...cur.rematchReadyIds, msg.playerId])
             );
-            const humans = curr.soldiers
+            const humans = cur.soldiers
               .filter((s) => !s.isAI)
               .map((s) => s.playerId);
-            if (humans.every((id) => readyIds.includes(id))) {
-              const firstGuest = Object.entries(peerNamesRef.current)[0];
+            if (humans.every((id) => nextReady.includes(id))) {
+              sniperPositionsOverrideRef.current = {};
               const fresh = createInitialSniper3DState({
-                mode: 'online',
-                teamMode: curr.teamMode,
-                teamSlots: cricketSlotsRef.current,
-                aiDifficulty: curr.aiDifficulty,
-                hostName: playerNameRef.current || 'Player 1',
-                guestName: firstGuest?.[1] || 'Opponent',
-                guestPeerId: firstGuest?.[0] ?? null,
+                mode: cur.mode,
+                teamMode: cur.teamMode,
+                teamSlots: cricketSlots,
+                aiDifficulty: cur.aiDifficulty,
+                hostName: playerName.trim() || 'Host',
+                guestName: opponentDisplayName || 'Opponent',
+                guestPeerId: Array.from(guestPeersRef.current.keys())[0] ?? null,
               });
-              const pMap: Record<string, { x: number; z: number; yaw: number }> = {};
-              fresh.soldiers.forEach((s) => {
-                pMap[s.id] = { x: s.x, z: s.z, yaw: s.yaw };
-              });
-              sniper3dPositionsRef.current = pMap;
               setSniper3dMatch(fresh);
-              sendMessageRef.current({ type: 'SNIPER3D_STATE_SYNC', state: fresh });
+              peer.sendMessage({ type: 'SNIPER3D_STATE_SYNC', state: fresh });
             } else {
-              const next = { ...curr, rematchReadyIds: readyIds };
-              setSniper3dMatch(next);
-              sendMessageRef.current({ type: 'SNIPER3D_STATE_SYNC', state: next });
+              const updated = { ...cur, rematchReadyIds: nextReady };
+              setSniper3dMatch(updated);
+              peer.sendMessage({ type: 'SNIPER3D_STATE_SYNC', state: updated });
             }
           }
           break;
@@ -1458,458 +1887,384 @@ export function App() {
         default:
           break;
       }
-    },
-    [appendChatMessage, clearAllGameTimers, registerTimeout]
-  );
-
-  const handlePeerConnected = useCallback((peerId: string) => {
-    if (roleRef.current === 'host') {
-      const nextNames = {
-        ...peerNamesRef.current,
-        [peerId]: peerNamesRef.current[peerId] || 'Friend',
-      };
-      setPeerNames(nextNames);
-      sendMessageRef.current(
-        {
-          type: 'HELLO',
-          name: playerNameRef.current || 'Host',
-          version: 5,
-          peerId: 'host',
-        },
-        peerId
-      );
-      syncSlotsAndBroadcastRef.current(nextNames);
-      if (isInMatchRef.current) {
-        const s = settingsRef.current;
-        sendMessageRef.current(
-          {
-            type: 'FULL_STATE_SYNC',
-            activeGame: activeGameRef.current,
-            cricketTeamMode: s.cricketTeamMode,
-            soccerTeamMode: s.soccerTeamMode,
-            dotsTeamMode: s.dotsTeamMode,
-            bricksTeamMode: s.bricksTeamMode,
-            ludoMode: s.ludoMode,
-            sniper3dTeamMode: s.sniper3dTeamMode,
-            cricketSlots: cricketSlotsRef.current,
-            cricketState: cricketMatchRef.current,
-            soccerState: soccerMatchRef.current,
-            dotsState: dotsMatchRef.current,
-            bricksState: bricksMatchRef.current,
-            ludoState: ludoMatchRef.current,
-            sniper3dState: sniper3dMatchRef.current,
-          },
-          peerId
-        );
-      }
-    } else {
-      sendMessageRef.current({
-        type: 'HELLO',
-        name: playerNameRef.current || 'Player',
-        version: 5,
-      });
-    }
-  }, []);
-
-  const handlePeerDisconnected = useCallback((peerId: string) => {
-    if (roleRef.current === 'host') {
-      const nextNames = { ...peerNamesRef.current };
-      delete nextNames[peerId];
-      setPeerNames(nextNames);
-      syncSlotsAndBroadcastRef.current(nextNames);
-    }
-  }, []);
-
-  const peer = usePeerConnection({
-    onMessage: handlePeerMessage,
-    onPeerConnected: handlePeerConnected,
-    onPeerDisconnected: handlePeerDisconnected,
-  });
-
-  sendMessageRef.current = peer.sendMessage;
-  broadcastExceptRef.current = peer.broadcastExcept;
-  roleRef.current = peer.role;
-  myPeerIdRef.current = peer.myPeerId;
-
-  syncSlotsAndBroadcastRef.current = (nextNames: Record<string, string>) => {
-    const humans: Array<{ id: string; name: string; isHost: boolean }> = [
-      { id: 'host', name: playerNameRef.current || 'Host', isHost: true },
-      ...Object.entries(nextNames).map(([id, name]) => ({
-        id,
-        name,
-        isHost: false,
-      })),
-    ];
-    const nextSlots = syncCricketSlotsWithPlayers(cricketSlotsRef.current, humans);
-    setCricketSlots(nextSlots);
-    const nextRoster = buildRoomRoster(humans, settingsRef.current.ludoPlayerCount);
-    sendMessageRef.current({ type: 'ROSTER_UPDATE', players: nextRoster });
-    broadcastSettingsUpdate(undefined, nextSlots);
-  };
-
-  const localSide: PlayerSide = peer.role === 'guest' ? 'guest' : 'host';
-  const isRoomHost = peer.role !== 'guest';
-  const localPlayerId =
-    peer.role === 'guest' ? peer.myPeerId || 'guest' : 'host';
-
-  // Local Team Resolution helper for Turn Handover / Chat
-  const resolveLocalTeam = useCallback((): TeamId => {
-    if (cricketMatch?.teamMode === '2v2' && cricketMatch.teamPlayers) {
-      return (
-        cricketMatch.teamPlayers.find((p) => p.id === localPlayerId)?.team ??
-        (localSide === 'host' ? 'A' : 'B')
-      );
-    }
-    if (soccerMatch?.teamMode === '2v2' && soccerMatch.teamPlayers) {
-      return (
-        soccerMatch.teamPlayers.find((p) => p.id === localPlayerId)?.team ??
-        (localSide === 'host' ? 'A' : 'B')
-      );
-    }
-    if (dotsMatch?.teamMode === '2v2' && dotsMatch.teamPlayers) {
-      return (
-        dotsMatch.teamPlayers.find((p) => p.id === localPlayerId)?.team ??
-        (localSide === 'host' ? 'A' : 'B')
-      );
-    }
-    if (bricksMatch?.teamMode === '2v2' && bricksMatch.teamPlayers) {
-      return (
-        bricksMatch.teamPlayers.find((p) => p.id === localPlayerId)?.team ??
-        (localSide === 'host' ? 'A' : 'B')
-      );
-    }
-    if (ludoMatch?.ludoMode === '2v2') {
-      return (
-        ludoMatch.seats.find((s) => s.playerId === localPlayerId)?.team ??
-        (localSide === 'host' ? 'A' : 'B')
-      );
-    }
-    if (sniper3dMatch) {
-      return (
-        sniper3dMatch.soldiers.find((s) => s.playerId === localPlayerId)?.team ??
-        (localSide === 'host' ? 'A' : 'B')
-      );
-    }
-    return localSide === 'host' ? 'A' : 'B';
+    };
   }, [
-    bricksMatch,
-    cricketMatch,
-    dotsMatch,
+    appendChatMessage,
+    broadcastSettingsUpdate,
+    buildFullSyncPayload,
+    cricketSlots,
+    fireSniperShotOnHost,
     localPlayerId,
-    localSide,
-    ludoMatch,
-    sniper3dMatch,
-    soccerMatch,
+    opponentDisplayName,
+    peer,
+    pendingHandoverRequest,
+    playerName,
+    resetActiveMatchesLocally,
+    resolveBricksGuessOnHost,
+    resolveBricksSmashOnHost,
+    roomRoster,
+    scheduleTimeout,
+    syncHostRosterAndSlots,
+    trySubmitCricketPickOnHost,
   ]);
 
   // =========================================================================
-  // GAME SWITCHER & CLEAN STATE RESET
+  // LOBBY HANDLERS & SETTINGS SYNC
   // =========================================================================
-  const handleSwitchGame = useCallback(
-    (nextGame: ActiveGame) => {
-      if (nextGame === activeGame) return;
-      if (onlineMode !== 'none' && peer.role === 'guest') {
-        return; // Only Host switches active game in an online room
+  const handleSaveName = useCallback(
+    (name: string) => {
+      const clean = name.trim().slice(0, 18) || 'Player';
+      setPlayerName(clean);
+      try {
+        localStorage.setItem(PLAYER_NAME_KEY, clean);
+      } catch {
+        // Ignore
       }
+      if (peer.role === 'host') {
+        syncHostRosterAndSlots(true);
+      } else if (peer.role === 'guest') {
+        peer.sendMessage({
+          type: 'HELLO',
+          name: clean,
+          version: 5,
+          peerId: peer.myPeerId || undefined,
+        });
+      }
+    },
+    [peer, syncHostRosterAndSlots]
+  );
 
-      clearAllGameTimers();
-      setPendingHandoverRequest(null);
-      setPendingSwapRequest(null);
-      setAskPending(false);
-      setActiveGame(nextGame);
+  const handleToggleMute = useCallback(() => {
+    setMuted((prev) => {
+      const next = !prev;
+      soundEngine.setMuted(next);
+      return next;
+    });
+  }, []);
 
-      if (!isInMatch) {
+  const handleCreateRoom = useCallback(() => {
+    const code = generateRoomCode();
+    guestPeersRef.current.clear();
+    setOnlineMode('create');
+    const hostRoster = buildRoomRoster(
+      [{ id: 'host', name: playerName.trim() || 'Host', isHost: true }],
+      4
+    );
+    setRoomRoster(hostRoster);
+    setCricketSlots(createDefaultCricketSlots(playerName.trim() || 'Host'));
+    peer.createRoom(code);
+  }, [peer, playerName]);
+
+  const handleJoinRoom = useCallback(() => {
+    const code = normalizeRoomCode(joinCodeInput);
+    if (code.length !== 5) return;
+    setOnlineMode('join');
+    peer.joinRoom(code);
+  }, [joinCodeInput, peer]);
+
+  const handleLeaveRoom = useCallback(() => {
+    resetActiveMatchesLocally();
+    peer.cleanupPeer();
+    guestPeersRef.current.clear();
+    setOnlineMode('none');
+    setRoomRoster([]);
+    setMessages([]);
+    setUnreadCount(0);
+  }, [peer, resetActiveMatchesLocally]);
+
+  const handleSwitchGame = useCallback(
+    (game: ActiveGame) => {
+      soundEngine.playTap();
+      setActiveGame(game);
+      if (peer.role === 'host') {
+        broadcastSettingsUpdate({ activeGame: game });
+      }
+    },
+    [broadcastSettingsUpdate, peer.role]
+  );
+
+  const handleTapCricketSlot = useCallback(
+    (team: CricketTeamId, slotIndex: 0 | 1) => {
+      const target = cricketSlots.find(
+        (s) => s.team === team && s.slotIndex === slotIndex
+      );
+      if (!target) return;
+
+      if (target.playerId === null) {
         if (peer.role === 'host') {
-          broadcastSettingsUpdate(nextGame);
+          setCricketSlots((prev) => {
+            const curSlot = prev.find((s) => s.playerId === 'host');
+            if (!curSlot) return prev;
+            const next = prev.map((s) => {
+              if (s.team === curSlot.team && s.slotIndex === curSlot.slotIndex) {
+                return { ...s, playerId: null, playerName: null, isHost: false };
+              }
+              if (s.team === team && s.slotIndex === slotIndex) {
+                return {
+                  ...s,
+                  playerId: 'host',
+                  playerName: playerName.trim() || 'Host',
+                  isHost: true,
+                };
+              }
+              return s;
+            });
+            peer.sendMessage({ type: 'CRICKET_SLOTS_UPDATE', slots: next });
+            return next;
+          });
+        } else if (peer.role === 'guest') {
+          peer.sendMessage({
+            type: 'CRICKET_MOVE_SLOT',
+            playerId: localPlayerId,
+            toTeam: team,
+            toSlot: slotIndex,
+          });
         }
         return;
       }
 
-      const mode: 'online' | 'solo' =
-        peer.role === 'host' || onlineMode !== 'none' ? 'online' : 'solo';
+      if (target.playerId && target.playerId !== localPlayerId) {
+        const mySlot = cricketSlots.find((s) => s.playerId === localPlayerId);
+        if (!mySlot) return;
+        const req: CricketSwapRequest = {
+          requestId: `swap-${Date.now()}`,
+          fromPlayerId: localPlayerId,
+          fromPlayerName: playerName.trim() || 'Player',
+          fromTeam: mySlot.team,
+          fromSlot: mySlot.slotIndex,
+          toPlayerId: target.playerId,
+          toPlayerName: target.playerName || 'Teammate',
+          toTeam: team,
+          toSlot: slotIndex,
+        };
+        peer.sendMessage({ type: 'CRICKET_SWAP_REQUEST', request: req });
+        setSwapStatusBanner(`Swap request sent to ${req.toPlayerName}...`);
+        scheduleTimeout(() => setSwapStatusBanner(null), 2600);
+      }
+    },
+    [cricketSlots, localPlayerId, peer, playerName, scheduleTimeout]
+  );
 
-      createMatchForGame(nextGame, mode);
-
-      if (peer.role === 'host') {
-        // Send fresh state to all connected guests after creating it synchronously via helper
-        const s = settingsRef.current;
-        const hostLabel = playerNameRef.current || 'Player 1';
-        const firstGuestEntry = Object.entries(peerNamesRef.current)[0];
-        const guestPeerId = firstGuestEntry?.[0] ?? null;
-        const guestLabel = firstGuestEntry?.[1] || 'Opponent';
-
-        let cState: MatchState | null = null;
-        let sState: SoccerMatchState | null = null;
-        let dState: DotsMatchState | null = null;
-        let bState: BricksMatchState | null = null;
-        let lState: LudoMatchState | null = null;
-        let snState: Sniper3DMatchState | null = null;
-
-        if (nextGame === 'cricket') {
-          cricketPicksRef.current = { host: null, guest: null };
-          cState = createInitialMatchState({
-            mode: 'online',
-            teamMode: s.cricketTeamMode,
-            cricketSlots: cricketSlotsRef.current,
-            format: s.matchFormat,
-            maxWickets: s.maxWickets,
-            maxOvers: s.maxOvers,
-            aiDifficulty: s.aiDifficulty,
-            hostName: hostLabel,
-            guestName: guestLabel,
-            phase: 'TOSS',
+  const handleRespondSwapRequest = useCallback(
+    (accepted: boolean) => {
+      const req = pendingSwapRequest;
+      if (!req) return;
+      setPendingSwapRequest(null);
+      if (accepted) {
+        setCricketSlots((prev) => {
+          const next = prev.map((s) => {
+            if (s.team === req.fromTeam && s.slotIndex === req.fromSlot) {
+              return {
+                ...s,
+                playerId: req.toPlayerId,
+                playerName: req.toPlayerName,
+                isHost: req.toPlayerId === 'host',
+              };
+            }
+            if (s.team === req.toTeam && s.slotIndex === req.toSlot) {
+              return {
+                ...s,
+                playerId: req.fromPlayerId,
+                playerName: req.fromPlayerName,
+                isHost: req.fromPlayerId === 'host',
+              };
+            }
+            return s;
           });
-          setCricketMatch(cState);
-        } else if (nextGame === 'soccer') {
-          sState = createInitialSoccerState({
-            mode: 'online',
-            teamMode: s.soccerTeamMode,
-            teamSlots: cricketSlotsRef.current,
-            aiDifficulty: s.aiDifficulty,
-            targetGoals: s.soccerTargetGoals,
-            hostName: hostLabel,
-            guestName: guestLabel,
-          });
-          setSoccerMatch(sState);
-        } else if (nextGame === 'dots') {
-          dState = createInitialDotsState({
-            mode: 'online',
-            teamMode: s.dotsTeamMode,
-            teamSlots: cricketSlotsRef.current,
-            aiDifficulty: s.aiDifficulty,
-            gridSize: s.dotsGridSize,
-            hostName: hostLabel,
-            guestName: guestLabel,
-          });
-          setDotsMatch(dState);
-        } else if (nextGame === 'bricks') {
-          bState = createInitialBricksState({
-            mode: 'online',
-            teamMode: s.bricksTeamMode,
-            teamSlots: cricketSlotsRef.current,
-            aiDifficulty: s.aiDifficulty,
-            wordLength: s.bricksWordLength,
-            wordRule: s.bricksWordRule,
-            hostName: hostLabel,
-            guestName: guestLabel,
-          });
-          if (bState.guestReady) setBricksTeamBSecret(createAISecretSetup(s.bricksWordLength));
-          if (bState.hostReady) setBricksTeamASecret(createAISecretSetup(s.bricksWordLength));
-          setBricksMatch(bState);
-        } else if (nextGame === 'ludo') {
-          const humans = [
-            { id: 'host', name: hostLabel, isHost: true },
-            ...Object.entries(peerNamesRef.current).map(([id, name]) => ({
-              id,
-              name,
-              isHost: false,
-            })),
-          ];
-          lState = createInitialLudoState({
-            mode: 'online',
-            ludoMode: s.ludoMode,
-            teamSlots: cricketSlotsRef.current,
-            hostName: hostLabel,
-            aiDifficulty: s.aiDifficulty,
-            playerCount: s.ludoPlayerCount,
-            tokensPerPlayer: s.ludoTokensPerPlayer,
-            roster: buildRoomRoster(humans, s.ludoPlayerCount),
-          });
-          setLudoMatch(lState);
-        } else if (nextGame === 'sniper3d') {
-          snState = createInitialSniper3DState({
-            mode: 'online',
-            teamMode: s.sniper3dTeamMode,
-            teamSlots: cricketSlotsRef.current,
-            aiDifficulty: s.aiDifficulty,
-            hostName: hostLabel,
-            guestName: guestLabel,
-            guestPeerId,
-          });
-          const pMap: Record<string, { x: number; z: number; yaw: number }> = {};
-          snState.soldiers.forEach((sol) => {
-            pMap[sol.id] = { x: sol.x, z: sol.z, yaw: sol.yaw };
-          });
-          sniper3dPositionsRef.current = pMap;
-          setSniper3dMatch(snState);
-        }
-
-        sendMessageRef.current({
-          type: 'SWITCH_GAME',
-          game: nextGame,
-          cricketState: cState,
-          soccerState: sState,
-          dotsState: dState,
-          bricksState: bState,
-          ludoState: lState,
-          sniper3dState: snState,
+          if (peer.role === 'host') {
+            peer.sendMessage({ type: 'CRICKET_SLOTS_UPDATE', slots: next });
+          }
+          return next;
         });
+      }
+      peer.sendMessage({
+        type: 'CRICKET_SWAP_RESPONSE',
+        requestId: req.requestId,
+        accepted,
+      });
+    },
+    [peer, pendingSwapRequest]
+  );
+
+  // =========================================================================
+  // LAUNCH MATCH (SOLO OR ONLINE HOST)
+  // =========================================================================
+  const startMatchForActiveGame = useCallback(
+    (mode: 'solo' | 'online') => {
+      resetActiveMatchesLocally();
+      const myName = playerName.trim() || (mode === 'solo' ? 'You' : 'Host');
+      const oppName =
+        mode === 'solo'
+          ? aiDifficulty === 'pro'
+            ? 'Pro AI'
+            : 'Casual AI'
+          : opponentDisplayName || 'Player 2';
+      const firstGuestId = Array.from(guestPeersRef.current.keys())[0] ?? null;
+
+      if (activeGame === 'cricket') {
+        const init = createInitialMatchState({
+          mode,
+          teamMode: cricketTeamMode,
+          cricketSlots: mode === 'online' ? cricketSlots : undefined,
+          format: matchFormat,
+          maxWickets,
+          maxOvers,
+          aiDifficulty,
+          hostName: myName,
+          guestName: oppName,
+          phase: 'TOSS',
+        });
+        setCricketMatch(init);
+        if (mode === 'online' && peer.role === 'host') {
+          peer.sendMessage({
+            type: 'SWITCH_GAME',
+            game: 'cricket',
+            cricketState: init,
+          });
+        }
+      } else if (activeGame === 'soccer') {
+        const init = createInitialSoccerState({
+          mode,
+          teamMode: soccerTeamMode,
+          teamSlots: mode === 'online' ? cricketSlots : undefined,
+          aiDifficulty,
+          targetGoals: soccerTargetGoals,
+          hostName: myName,
+          guestName: oppName,
+        });
+        setSoccerMatch(init);
+        if (mode === 'online' && peer.role === 'host') {
+          peer.sendMessage({
+            type: 'SWITCH_GAME',
+            game: 'soccer',
+            soccerState: init,
+          });
+        }
+      } else if (activeGame === 'dots') {
+        const init = createInitialDotsState({
+          mode,
+          teamMode: dotsTeamMode,
+          teamSlots: mode === 'online' ? cricketSlots : undefined,
+          aiDifficulty,
+          gridSize: dotsGridSize,
+          hostName: myName,
+          guestName: oppName,
+        });
+        setDotsMatch(init);
+        if (mode === 'online' && peer.role === 'host') {
+          peer.sendMessage({
+            type: 'SWITCH_GAME',
+            game: 'dots',
+            dotsState: init,
+          });
+        }
+      } else if (activeGame === 'bricks') {
+        const init = createInitialBricksState({
+          mode,
+          teamMode: bricksTeamMode,
+          teamSlots: mode === 'online' ? cricketSlots : undefined,
+          aiDifficulty,
+          wordLength: bricksWordLength,
+          wordRule: bricksWordRule,
+          hostName: myName,
+          guestName: oppName,
+        });
+        if (init.guestReady) {
+          guestBricksSecretRef.current = createAISecretSetup(bricksWordLength);
+        }
+        if (init.hostReady) {
+          hostBricksSecretRef.current = createAISecretSetup(bricksWordLength);
+        }
+        setBricksMatch(init);
+        if (mode === 'online' && peer.role === 'host') {
+          peer.sendMessage({
+            type: 'SWITCH_GAME',
+            game: 'bricks',
+            bricksState: init,
+          });
+        }
+      } else if (activeGame === 'ludo') {
+        const effectiveRoster =
+          mode === 'online'
+            ? buildRoomRoster(buildCurrentHumansList(), ludoPlayerCount)
+            : buildRoomRoster(
+                [{ id: 'host', name: myName, isHost: true }],
+                ludoPlayerCount
+              );
+        const init = createInitialLudoState({
+          mode,
+          ludoMode,
+          teamSlots: mode === 'online' ? cricketSlots : undefined,
+          hostName: myName,
+          aiDifficulty,
+          playerCount: ludoPlayerCount,
+          tokensPerPlayer: ludoTokensPerPlayer,
+          roster: effectiveRoster,
+        });
+        setLudoMatch(init);
+        if (mode === 'online' && peer.role === 'host') {
+          peer.sendMessage({
+            type: 'SWITCH_GAME',
+            game: 'ludo',
+            ludoState: init,
+          });
+        }
+      } else if (activeGame === 'sniper3d') {
+        const init = createInitialSniper3DState({
+          mode,
+          teamMode: sniper3dTeamMode,
+          teamSlots: mode === 'online' ? cricketSlots : undefined,
+          aiDifficulty,
+          hostName: myName,
+          guestName: oppName,
+          guestPeerId: firstGuestId,
+        });
+        init.soldiers.forEach((s) => {
+          sniperPositionsOverrideRef.current[s.id] = {
+            x: s.x,
+            z: s.z,
+            yaw: s.yaw,
+          };
+        });
+        setSniper3dMatch(init);
+        if (mode === 'online' && peer.role === 'host') {
+          peer.sendMessage({
+            type: 'SWITCH_GAME',
+            game: 'sniper3d',
+            sniper3dState: init,
+          });
+        }
       }
     },
     [
       activeGame,
-      broadcastSettingsUpdate,
-      clearAllGameTimers,
-      createMatchForGame,
-      isInMatch,
-      onlineMode,
-      peer.role,
+      aiDifficulty,
+      bricksTeamMode,
+      bricksWordLength,
+      bricksWordRule,
+      buildCurrentHumansList,
+      cricketSlots,
+      cricketTeamMode,
+      dotsGridSize,
+      dotsTeamMode,
+      ludoMode,
+      ludoPlayerCount,
+      ludoTokensPerPlayer,
+      matchFormat,
+      maxOvers,
+      maxWickets,
+      opponentDisplayName,
+      peer,
+      playerName,
+      resetActiveMatchesLocally,
+      sniper3dTeamMode,
+      soccerTargetGoals,
+      soccerTeamMode,
     ]
   );
 
-  // Exit Match back to Lobby
-  const handleExitToLobby = useCallback(() => {
-    clearAllGameTimers();
-    setPendingHandoverRequest(null);
-    setPendingSwapRequest(null);
-    setAskPending(false);
-    setCricketMatch(null);
-    setSoccerMatch(null);
-    setDotsMatch(null);
-    setBricksMatch(null);
-    setLudoMatch(null);
-    setSniper3dMatch(null);
-    setLocalPick(null);
-    setLocalBricksSecret(null);
-    setBricksTeamASecret(null);
-    setBricksTeamBSecret(null);
-    sniper3dPositionsRef.current = {};
-
-    if (peer.role === 'host') {
-      sendMessageRef.current({
-        type: 'SWITCH_GAME',
-        game: activeGameRef.current,
-        cricketState: null,
-        soccerState: null,
-        dotsState: null,
-        bricksState: null,
-        ludoState: null,
-        sniper3dState: null,
-      });
-    }
-  }, [clearAllGameTimers, peer.role]);
-
   // =========================================================================
-  // LOBBY ACTIONS
-  // =========================================================================
-  const handleSaveName = (name: string) => {
-    setPlayerName(name);
-    try {
-      localStorage.setItem(NAME_STORAGE_KEY, name);
-    } catch {
-      // Ignore storage failure
-    }
-    const updated = cricketSlotsRef.current.map((s) =>
-      s.playerId === localPlayerId ? { ...s, playerName: name } : s
-    );
-    setCricketSlots(updated);
-    if (peer.role === 'host') {
-      sendMessageRef.current({ type: 'CRICKET_SLOTS_UPDATE', slots: updated });
-    }
-  };
-
-  const handleTapCricketSlot = (team: CricketTeamId, slotIndex: 0 | 1) => {
-    const target = cricketSlots.find(
-      (s) => s.team === team && s.slotIndex === slotIndex
-    );
-    if (!target || target.playerId === localPlayerId) return;
-
-    if (!target.playerId) {
-      // Move into empty AI slot
-      if (peer.role === 'host') {
-        const nextSlots = cricketSlots.map((s) => ({ ...s }));
-        const fromIdx = nextSlots.findIndex((s) => s.playerId === localPlayerId);
-        const toIdx = nextSlots.findIndex(
-          (s) => s.team === team && s.slotIndex === slotIndex
-        );
-        if (fromIdx >= 0 && toIdx >= 0) {
-          const me = nextSlots[fromIdx];
-          nextSlots[toIdx] = {
-            ...nextSlots[toIdx],
-            playerId: me.playerId,
-            playerName: me.playerName,
-            isHost: me.isHost,
-          };
-          nextSlots[fromIdx] = {
-            ...me,
-            playerId: null,
-            playerName: null,
-            isHost: false,
-          };
-          setCricketSlots(nextSlots);
-          sendMessageRef.current({ type: 'CRICKET_SLOTS_UPDATE', slots: nextSlots });
-        }
-      } else {
-        sendMessageRef.current({
-          type: 'CRICKET_MOVE_SLOT',
-          playerId: localPlayerId,
-          toTeam: team,
-          toSlot: slotIndex,
-        });
-      }
-      return;
-    }
-
-    // Request swap with another human player
-    const mySlot = cricketSlots.find((s) => s.playerId === localPlayerId);
-    if (!mySlot) return;
-    const req: CricketSwapRequest = {
-      requestId: `swap-${Date.now()}`,
-      fromPlayerId: localPlayerId,
-      fromPlayerName: playerName,
-      fromTeam: mySlot.team,
-      fromSlot: mySlot.slotIndex,
-      toPlayerId: target.playerId,
-      toPlayerName: target.playerName || 'Teammate',
-      toTeam: team,
-      toSlot: slotIndex,
-    };
-    sendMessageRef.current({ type: 'CRICKET_SWAP_REQUEST', request: req });
-    setSwapStatusBanner(`Sent team swap request to ${target.playerName}...`);
-    registerTimeout(() => setSwapStatusBanner(null), 2600);
-  };
-
-  const handleRespondSwapRequest = (accepted: boolean) => {
-    if (!pendingSwapRequest) return;
-    const req = pendingSwapRequest;
-    setPendingSwapRequest(null);
-
-    if (accepted && peer.role === 'host') {
-      const nextSlots = cricketSlotsRef.current.map((s) => ({ ...s }));
-      const idxA = nextSlots.findIndex(
-        (s) => s.team === req.fromTeam && s.slotIndex === req.fromSlot
-      );
-      const idxB = nextSlots.findIndex(
-        (s) => s.team === req.toTeam && s.slotIndex === req.toSlot
-      );
-      if (idxA >= 0 && idxB >= 0) {
-        const slotA = nextSlots[idxA];
-        const slotB = nextSlots[idxB];
-        nextSlots[idxA] = {
-          ...slotA,
-          playerId: slotB.playerId,
-          playerName: slotB.playerName,
-          isHost: slotB.isHost,
-        };
-        nextSlots[idxB] = {
-          ...slotB,
-          playerId: slotA.playerId,
-          playerName: slotA.playerName,
-          isHost: slotA.isHost,
-        };
-        setCricketSlots(nextSlots);
-        sendMessageRef.current({ type: 'CRICKET_SLOTS_UPDATE', slots: nextSlots });
-      }
-    }
-    sendMessageRef.current({
-      type: 'CRICKET_SWAP_RESPONSE',
-      requestId: req.requestId,
-      accepted,
-    });
-  };
-
-  // =========================================================================
-  // CHAT & UNIVERSAL TURN HANDOVER / PLAY AI TURN
+  // CHAT & 2v2 HANDOVER ACTIONS
   // =========================================================================
   const handleSendChat = useCallback(
     (text: string, isReaction = false) => {
@@ -1917,1022 +2272,384 @@ export function App() {
         id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         senderId: localPlayerId,
         senderSide: localSide,
-        senderName: playerName || 'Player',
+        senderName: playerName.trim() || 'Player',
         text,
         isReaction,
         timestamp: Date.now(),
       };
-      appendChatMessage(msg, false);
-      if (onlineMode !== 'none') {
-        sendMessageRef.current({ type: 'CHAT_MESSAGE', message: msg });
+      soundEngine.playChatPop();
+      appendChatMessage(msg);
+      if (isOnlineRoomActive) {
+        peer.sendMessage({ type: 'CHAT_MESSAGE', message: msg });
       }
     },
-    [appendChatMessage, localPlayerId, localSide, onlineMode, playerName]
+    [appendChatMessage, isOnlineRoomActive, localPlayerId, localSide, peer, playerName]
   );
 
-  const handleAskForTurn = useCallback(() => {
-    let partnerId: string | undefined;
-    let partnerName = 'Partner';
-    const team = resolveLocalTeam();
+  const handleOpenChatDrawer = useCallback(() => {
+    setChatOpen(true);
+    setUnreadCount(0);
+    setFloatingBubble(null);
+  }, []);
 
-    if (activeGame === 'cricket' && cricketMatch?.teamPlayers) {
-      const isBat =
-        (team === 'A' ? 'host' : 'guest') === cricketMatch.battingSide;
-      const targetId = isBat ? cricketMatch.strikerId : cricketMatch.activeBowlerId;
-      const partner = cricketMatch.teamPlayers.find((p) => p.id === targetId);
-      if (partner && !partner.isAI && partner.id !== localPlayerId) {
-        partnerId = partner.id;
-        partnerName = partner.name;
-      }
-    } else if (activeGame === 'soccer' && soccerMatch?.teamPlayers) {
-      const p = soccerMatch.teamPlayers.find(
-        (x) => x.id === soccerMatch.activeTurnPlayerId
-      );
-      if (p && !p.isAI && p.id !== localPlayerId) {
-        partnerId = p.id;
-        partnerName = p.name;
-      }
-    } else if (activeGame === 'dots' && dotsMatch?.teamPlayers) {
-      const p = dotsMatch.teamPlayers.find(
-        (x) => x.id === dotsMatch.activeTurnPlayerId
-      );
-      if (p && !p.isAI && p.id !== localPlayerId) {
-        partnerId = p.id;
-        partnerName = p.name;
-      }
-    } else if (activeGame === 'bricks' && bricksMatch?.teamPlayers) {
-      const p = bricksMatch.teamPlayers.find(
-        (x) => x.id === bricksMatch.activeTurnPlayerId
-      );
-      if (p && !p.isAI && p.id !== localPlayerId) {
-        partnerId = p.id;
-        partnerName = p.name;
-      }
-    } else if (activeGame === 'ludo' && ludoMatch) {
-      const seat = ludoMatch.seats[ludoMatch.currentTurnIndex];
-      if (seat && !seat.isAI && seat.playerId !== localPlayerId) {
-        partnerId = seat.playerId;
-        partnerName = seat.name;
-      }
-    } else if (activeGame === 'sniper3d' && sniper3dMatch) {
-      const active = sniper3dMatch.soldiers[sniper3dMatch.turnIndex];
-      if (active && !active.isAI && active.playerId !== localPlayerId) {
-        partnerId = active.playerId;
-        partnerName = active.label;
-      }
-    }
+  const handleAskForTurn = useCallback(
+    (game: ActiveGame, toPlayerId: string, toPlayerName: string, team: 'A' | 'B') => {
+      if (!isOnlineRoomActive || askPending) return;
+      const req: TurnHandoverRequest = {
+        requestId: `ho-${Date.now()}`,
+        game,
+        fromPlayerId: localPlayerId,
+        fromPlayerName: playerName.trim() || 'Teammate',
+        toPlayerId,
+        toPlayerName,
+        team,
+      };
+      setPendingHandoverRequest(null);
+      setAskPending(true);
+      peer.sendMessage({ type: 'TURN_HANDOVER_REQUEST', request: req });
+      scheduleTimeout(() => setAskPending(false), 8000);
+    },
+    [askPending, isOnlineRoomActive, localPlayerId, peer, playerName, scheduleTimeout]
+  );
 
-    if (!partnerId) return;
-    setAskPending(true);
-    registerTimeout(() => setAskPending(false), 6000);
-    const req: TurnHandoverRequest = {
-      requestId: `turn-${Date.now()}`,
-      game: activeGame,
-      fromPlayerId: localPlayerId,
-      fromPlayerName: playerName || 'Teammate',
-      toPlayerId: partnerId,
-      toPlayerName: partnerName,
-      team,
-    };
-    sendMessageRef.current({ type: 'TURN_HANDOVER_REQUEST', request: req });
-  }, [
-    activeGame,
-    bricksMatch,
-    cricketMatch,
-    dotsMatch,
-    localPlayerId,
-    ludoMatch,
-    playerName,
-    registerTimeout,
-    resolveLocalTeam,
-    sniper3dMatch,
-    soccerMatch,
-  ]);
-
-  const handleRespondHandover = (accepted: boolean) => {
-    if (!pendingHandoverRequest) return;
-    const req = pendingHandoverRequest;
-    setPendingHandoverRequest(null);
-
-    sendMessageRef.current({
-      type: 'TURN_HANDOVER_RESPONSE',
-      requestId: req.requestId,
-      accepted,
-    });
-
-    if (!accepted || peer.role !== 'host') return;
-
-    if (req.game === 'cricket' && cricketMatchRef.current) {
-      const curr = cricketMatchRef.current;
-      const isBatTeam = (req.team === 'A' ? 'host' : 'guest') === curr.battingSide;
-      const next: MatchState = {
-        ...curr,
-        strikerId: isBatTeam ? req.fromPlayerId : curr.strikerId,
-        nonStrikerId: isBatTeam ? curr.strikerId : curr.nonStrikerId,
-        activeBowlerId: !isBatTeam ? req.fromPlayerId : curr.activeBowlerId,
-      };
-      setCricketMatch(next);
-      sendMessageRef.current({ type: 'CRICKET_STATE_SYNC', state: next });
-    } else if (req.game === 'soccer' && soccerMatchRef.current) {
-      const next = {
-        ...soccerMatchRef.current,
-        activeTurnPlayerId: req.fromPlayerId,
-      };
-      setSoccerMatch(next);
-      sendMessageRef.current({ type: 'SOCCER_STATE_SYNC', state: next });
-    } else if (req.game === 'dots' && dotsMatchRef.current) {
-      const next = {
-        ...dotsMatchRef.current,
-        activeTurnPlayerId: req.fromPlayerId,
-      };
-      setDotsMatch(next);
-      sendMessageRef.current({ type: 'DOTS_STATE_SYNC', state: next });
-    } else if (req.game === 'bricks' && bricksMatchRef.current) {
-      const next = {
-        ...bricksMatchRef.current,
-        activeTurnPlayerId: req.fromPlayerId,
-      };
-      setBricksMatch(next);
-      sendMessageRef.current({ type: 'BRICKS_STATE_SYNC', state: next });
-    } else if (req.game === 'ludo' && ludoMatchRef.current) {
-      const next = {
-        ...ludoMatchRef.current,
-        activeTurnOverridePlayerId: req.fromPlayerId,
-      };
-      setLudoMatch(next);
-      sendMessageRef.current({ type: 'LUDO_STATE_SYNC', state: next });
-    } else if (req.game === 'sniper3d' && sniper3dMatchRef.current) {
-      const next: Sniper3DMatchState = {
-        ...sniper3dMatchRef.current,
-        activeTurnOverridePlayerId: req.fromPlayerId,
-        bannerText: `${req.fromPlayerName} took the shot — Aim & FIRE!`,
-        bannerTone: req.team === 'A' ? 'cyan' : 'purple',
-      };
-      setSniper3dMatch(next);
-      sendMessageRef.current({ type: 'SNIPER3D_STATE_SYNC', state: next });
-    }
-  };
+  const handleRespondHandover = useCallback(
+    (accepted: boolean) => {
+      const req = pendingHandoverRequest;
+      if (!req) return;
+      setPendingHandoverRequest(null);
+      peer.sendMessage({
+        type: 'TURN_HANDOVER_RESPONSE',
+        requestId: req.requestId,
+        accepted,
+      });
+    },
+    [peer, pendingHandoverRequest]
+  );
 
   const handlePlayAITurn = useCallback(
     (game: ActiveGame) => {
-      if (onlineMode === 'none') {
-        if (game === 'soccer' && soccerMatchRef.current) {
-          setSoccerMatch({ ...soccerMatchRef.current, aiTakeoverPlayerId: localPlayerId });
-        } else if (game === 'dots' && dotsMatchRef.current) {
-          setDotsMatch({ ...dotsMatchRef.current, aiTakeoverPlayerId: localPlayerId });
-        } else if (game === 'bricks' && bricksMatchRef.current) {
-          setBricksMatch({ ...bricksMatchRef.current, aiTakeoverPlayerId: localPlayerId });
-        } else if (game === 'ludo' && ludoMatchRef.current) {
-          setLudoMatch({ ...ludoMatchRef.current, aiTakeoverPlayerId: localPlayerId });
-        } else if (game === 'sniper3d' && sniper3dMatchRef.current) {
-          setSniper3dMatch({
-            ...sniper3dMatchRef.current,
-            aiTakeoverPlayerId: localPlayerId,
-            bannerText: 'Controlling AI Partner — Drag to aim & tap FIRE!',
-            bannerTone: 'cyan',
-          });
-        }
+      if (peer.role === 'guest') {
+        peer.sendMessage({ type: 'PLAY_AI_TURN', game, playerId: localPlayerId });
         return;
       }
-
-      if (peer.role === 'host') {
-        if (game === 'soccer' && soccerMatchRef.current) {
-          const next = { ...soccerMatchRef.current, aiTakeoverPlayerId: localPlayerId };
-          setSoccerMatch(next);
-          sendMessageRef.current({ type: 'SOCCER_STATE_SYNC', state: next });
-        } else if (game === 'dots' && dotsMatchRef.current) {
-          const next = { ...dotsMatchRef.current, aiTakeoverPlayerId: localPlayerId };
-          setDotsMatch(next);
-          sendMessageRef.current({ type: 'DOTS_STATE_SYNC', state: next });
-        } else if (game === 'bricks' && bricksMatchRef.current) {
-          const next = { ...bricksMatchRef.current, aiTakeoverPlayerId: localPlayerId };
-          setBricksMatch(next);
-          sendMessageRef.current({ type: 'BRICKS_STATE_SYNC', state: next });
-        } else if (game === 'ludo' && ludoMatchRef.current) {
-          const next = { ...ludoMatchRef.current, aiTakeoverPlayerId: localPlayerId };
-          setLudoMatch(next);
-          sendMessageRef.current({ type: 'LUDO_STATE_SYNC', state: next });
-        } else if (game === 'sniper3d' && sniper3dMatchRef.current) {
-          const next: Sniper3DMatchState = {
-            ...sniper3dMatchRef.current,
-            aiTakeoverPlayerId: localPlayerId,
-            bannerText: 'Controlling AI Partner — Drag to aim & tap FIRE!',
-            bannerTone: 'cyan',
-          };
-          setSniper3dMatch(next);
-          sendMessageRef.current({ type: 'SNIPER3D_STATE_SYNC', state: next });
-        }
-      } else {
-        sendMessageRef.current({
-          type: 'PLAY_AI_TURN',
-          game,
-          playerId: localPlayerId,
-        });
-      }
-    },
-    [localPlayerId, onlineMode, peer.role]
-  );
-
-  // =========================================================================
-  // 1. HAND CRICKET ENGINE & TIMERS
-  // =========================================================================
-  const handleCricketHostFlip = useCallback(() => {
-    const curr = cricketMatchRef.current;
-    if (!curr || curr.phase !== 'TOSS') return;
-    soundEngine.playCoinFlip();
-    const coinResult: CoinSide = Math.random() < 0.5 ? 'HEADS' : 'TAILS';
-    const winnerSide: PlayerSide =
-      curr.toss.guestCall === coinResult ? 'guest' : 'host';
-    const flipping: MatchState = {
-      ...curr,
-      toss: { ...curr.toss, stage: 'FLIPPING', coinResult, winnerSide },
-    };
-    setCricketMatch(flipping);
-    if (curr.mode === 'online') {
-      sendMessageRef.current({ type: 'CRICKET_STATE_SYNC', state: flipping });
-    }
-    registerTimeout(() => {
-      const latest = cricketMatchRef.current;
-      if (!latest || latest.phase !== 'TOSS') return;
-      const chooseState: MatchState = {
-        ...latest,
-        toss: { ...latest.toss, stage: 'CHOOSE_INNINGS' },
-      };
-      setCricketMatch(chooseState);
-      if (latest.mode === 'online') {
-        sendMessageRef.current({ type: 'CRICKET_STATE_SYNC', state: chooseState });
-      }
-    }, 1050);
-  }, [registerTimeout]);
-
-  // Solo/AI auto-toss when guest/Team B has no human
-  useEffect(() => {
-    if (!cricketMatch || cricketMatch.phase !== 'TOSS') return;
-    const isAuthority = cricketMatch.mode === 'solo' || isRoomHost;
-    if (!isAuthority) return;
-
-    const hasHumanTeamB =
-      cricketMatch.teamMode === '2v2' && cricketMatch.teamPlayers
-        ? hasHumanOnTeam(cricketMatch.teamPlayers, 'B')
-        : cricketMatch.mode === 'online';
-
-    if (cricketMatch.toss.stage === 'PICK_SIDE' && !hasHumanTeamB) {
-      const t = registerTimeout(() => {
-        const curr = cricketMatchRef.current;
-        if (!curr || curr.phase !== 'TOSS' || curr.toss.stage !== 'PICK_SIDE') return;
-        const call: CoinSide = Math.random() < 0.5 ? 'HEADS' : 'TAILS';
-        setCricketMatch({
-          ...curr,
-          toss: { ...curr.toss, stage: 'READY_TO_FLIP', guestCall: call },
-        });
-      }, 600);
-      return () => window.clearTimeout(t);
-    }
-
-    if (
-      cricketMatch.toss.stage === 'CHOOSE_INNINGS' &&
-      cricketMatch.toss.winnerSide === 'guest' &&
-      !hasHumanTeamB
-    ) {
-      const t = registerTimeout(() => {
-        const curr = cricketMatchRef.current;
-        if (!curr || curr.phase !== 'TOSS') return;
-        const choice = chooseAITossDecision(curr.aiDifficulty);
-        const roles =
-          curr.teamMode === '2v2' && curr.teamPlayers
-            ? assign2v2InningsPlayers(curr.teamPlayers, choice)
-            : undefined;
-        const next: MatchState = {
-          ...curr,
-          phase: 'PLAYING',
-          battingSide: choice,
-          strikerId: roles?.strikerId ?? curr.strikerId,
-          nonStrikerId: roles?.nonStrikerId ?? curr.nonStrikerId,
-          activeBowlerId: roles?.activeBowlerId ?? curr.activeBowlerId,
-          toss: { ...curr.toss, firstBatterSide: choice },
-        };
-        setCricketMatch(next);
-        if (curr.mode === 'online') {
-          sendMessageRef.current({ type: 'CRICKET_STATE_SYNC', state: next });
-        }
-      }, 850);
-      return () => window.clearTimeout(t);
-    }
-  }, [cricketMatch, isRoomHost, registerTimeout]);
-
-  // Cricket Authority: resolve ball when both host & guest locked, or drive AI picks
-  useEffect(() => {
-    if (!cricketMatch || cricketMatch.phase !== 'PLAYING') return;
-    const isAuthority = cricketMatch.mode === 'solo' || isRoomHost;
-    if (!isAuthority || cricketMatch.reveal?.stage === 'SHAKING') return;
-
-    // 1. Check if AI needs to lock a side
-    const is2v2 = cricketMatch.teamMode === '2v2' && Boolean(cricketMatch.teamPlayers);
-    const striker = is2v2
-      ? cricketMatch.teamPlayers?.find((p) => p.id === cricketMatch.strikerId)
-      : undefined;
-    const bowler = is2v2
-      ? cricketMatch.teamPlayers?.find((p) => p.id === cricketMatch.activeBowlerId)
-      : undefined;
-
-    const hostNeedsAI =
-      cricketMatch.mode === 'online' &&
-      is2v2 &&
-      !cricketMatch.hostLocked &&
-      ((cricketMatch.battingSide === 'host' &&
-        striker?.isAI &&
-        !cricketMatch.batForAITakeover) ||
-        (cricketMatch.battingSide === 'guest' &&
-          bowler?.isAI &&
-          !cricketMatch.bowlForAITakeover));
-
-    const guestNeedsAI =
-      !cricketMatch.guestLocked &&
-      (cricketMatch.mode === 'solo' ||
-        (is2v2 &&
-          ((cricketMatch.battingSide === 'guest' &&
-            striker?.isAI &&
-            !cricketMatch.batForAITakeover) ||
-            (cricketMatch.battingSide === 'host' &&
-              bowler?.isAI &&
-              !cricketMatch.bowlForAITakeover))));
-
-    if (hostNeedsAI || guestNeedsAI) {
-      const sideToPick: PlayerSide = hostNeedsAI ? 'host' : 'guest';
-      const hasPartner =
-        is2v2 &&
-        hasHumanOnTeam(cricketMatch.teamPlayers, sideToPick === 'host' ? 'A' : 'B');
-      const delay = hasPartner ? 1800 : 480;
-
-      const t = registerTimeout(() => {
-        const curr = cricketMatchRef.current;
-        if (!curr || curr.phase !== 'PLAYING') return;
-        const alreadyLocked = sideToPick === 'host' ? curr.hostLocked : curr.guestLocked;
-        if (alreadyLocked) return;
-
-        const { maxWickets: effWkts } = getEffectiveLimits(curr);
-        const aiRole = curr.battingSide === sideToPick ? 'BAT' : 'BOWL';
-        const pick = chooseAINumber({
-          difficulty: curr.aiDifficulty,
-          aiRole,
-          ballLog: curr.ballLog,
-          score: curr.score,
-          target: curr.target,
-          wicketsLeft: Math.max(1, effWkts - curr.wickets),
-        });
-        if (sideToPick === 'host') {
-          cricketPicksRef.current.host = pick;
-        } else {
-          cricketPicksRef.current.guest = pick;
-        }
-        const next: MatchState = {
-          ...curr,
-          hostLocked: sideToPick === 'host' ? true : curr.hostLocked,
-          guestLocked: sideToPick === 'guest' ? true : curr.guestLocked,
-        };
-        setCricketMatch(next);
-        if (curr.mode === 'online') {
-          sendMessageRef.current({ type: 'CRICKET_STATE_SYNC', state: next });
-        }
-      }, delay);
-      return () => window.clearTimeout(t);
-    }
-
-    // 2. Both locked -> Shake & Reveal!
-    if (
-      cricketMatch.hostLocked &&
-      cricketMatch.guestLocked &&
-      cricketPicksRef.current.host !== null &&
-      cricketPicksRef.current.guest !== null
-    ) {
-      const hostPick = cricketPicksRef.current.host;
-      const guestPick = cricketPicksRef.current.guest;
-      const shaking: MatchState = {
-        ...cricketMatch,
-        reveal: {
-          ballNumber: cricketMatch.ballLog.length + 1,
-          hostPick,
-          guestPick,
-          batterSide: cricketMatch.battingSide,
-          runsScored: 0,
-          isWicket: false,
-          isDot: false,
-          stage: 'SHAKING',
-        },
-      };
-      setCricketMatch(shaking);
-      if (cricketMatch.mode === 'online') {
-        sendMessageRef.current({ type: 'CRICKET_STATE_SYNC', state: shaking });
-      }
-
-      registerTimeout(() => {
-        const latest = cricketMatchRef.current;
-        if (!latest || latest.phase !== 'PLAYING') return;
-        const resolved = resolveBallOutcome(latest, hostPick, guestPick);
-        cricketPicksRef.current = { host: null, guest: null };
-        setLocalPick(null);
-
-        if (resolved.isWicket) soundEngine.playWicket();
-        else soundEngine.playRun(resolved.runsScored);
-
-        if (resolved.nextState.phase === 'MATCH_OVER') {
-          if (resolved.nextState.winnerSide === localSide) soundEngine.playVictory();
-          else if (resolved.nextState.winnerSide !== 'TIE') soundEngine.playDefeat();
-        }
-
-        setCricketMatch(resolved.nextState);
-        if (latest.mode === 'online') {
-          sendMessageRef.current({
-            type: 'CRICKET_STATE_SYNC',
-            state: resolved.nextState,
-          });
-        }
-      }, 420);
-    }
-  }, [cricketMatch, isRoomHost, localSide, registerTimeout]);
-
-  // =========================================================================
-  // 2. LUDO AUTHORITY DRIVERS
-  // =========================================================================
-  const handleLudoRollDice = useCallback(() => {
-    const curr = ludoMatchRef.current;
-    if (!curr || curr.phase !== 'PLAYING' || curr.turnStep !== 'ROLL') return;
-    if (curr.mode === 'online' && !isRoomHost) {
-      sendMessageRef.current({
-        type: 'LUDO_ROLL_REQUEST',
-        playerId: localPlayerId,
-      });
-      return;
-    }
-    const dice = Math.floor(Math.random() * 6) + 1;
-    const next = applyLudoDiceRoll(curr, dice);
-    setLudoMatch(next);
-    if (curr.mode === 'online') {
-      sendMessageRef.current({ type: 'LUDO_STATE_SYNC', state: next });
-    }
-  }, [isRoomHost, localPlayerId]);
-
-  const handleLudoMoveToken = useCallback(
-    (tokenIndex: number) => {
-      const curr = ludoMatchRef.current;
-      if (!curr || curr.phase !== 'PLAYING' || curr.turnStep !== 'MOVE') return;
-      if (curr.mode === 'online' && !isRoomHost) {
-        sendMessageRef.current({
-          type: 'LUDO_MOVE_REQUEST',
-          playerId: localPlayerId,
-          tokenIndex,
-        });
-        return;
-      }
-      const next = applyLudoTokenMove(curr, tokenIndex);
-      setLudoMatch(next);
-      if (curr.mode === 'online') {
-        sendMessageRef.current({ type: 'LUDO_STATE_SYNC', state: next });
-      }
-    },
-    [isRoomHost, localPlayerId]
-  );
-
-  const handleLudoAutoAdvance = useCallback(() => {
-    const curr = ludoMatchRef.current;
-    if (!curr || curr.phase !== 'PLAYING' || curr.turnStep !== 'ANIMATING') return;
-    if (curr.mode === 'online' && !isRoomHost) return;
-    const next = advanceLudoNoMoveTurn(curr);
-    setLudoMatch(next);
-    if (curr.mode === 'online') {
-      sendMessageRef.current({ type: 'LUDO_STATE_SYNC', state: next });
-    }
-  }, [isRoomHost]);
-
-  // =========================================================================
-  // 3. WALL SNIPER 3D AUTHORITY ENGINE (15 Hz Pos Sync + AI + Bullet Flight)
-  // =========================================================================
-  useEffect(() => {
-    if (!sniper3dMatch) return;
-    const isAuthority = sniper3dMatch.mode === 'solo' || isRoomHost;
-    if (!isAuthority) return;
-
-    if (sniper3dMatch.phase === 'REPOSITION') {
-      let lastSyncEmit = performance.now();
-      const interval = window.setInterval(() => {
-        const curr = sniper3dMatchRef.current;
-        if (!curr || curr.phase !== 'REPOSITION') return;
-
-        // Merge latest human coordinates from sniper3dPositionsRef
-        const mergedSoldiers = curr.soldiers.map((s) => {
-          if (s.isAI) return s;
-          const pos = sniper3dPositionsRef.current[s.id];
-          return pos ? { ...s, x: pos.x, z: pos.z, yaw: pos.yaw } : s;
-        });
-
-        const stepped = stepSniper3DAiReposition(
-          { ...curr, soldiers: mergedSoldiers },
-          0.066
-        );
-
-        stepped.soldiers.forEach((s) => {
-          if (s.isAI) {
-            sniper3dPositionsRef.current[s.id] = { x: s.x, z: s.z, yaw: s.yaw };
-          }
-        });
-
-        if (stepped.phase !== 'REPOSITION') {
-          setSniper3dMatch(stepped);
-          if (curr.mode === 'online') {
-            sendMessageRef.current({ type: 'SNIPER3D_STATE_SYNC', state: stepped });
-          }
-          return;
-        }
-
-        if (curr.mode === 'online') {
-          sendMessageRef.current({
-            type: 'SNIPER3D_POSITIONS',
-            positions: stepped.soldiers.map((s) => ({
-              id: s.id,
-              x: s.x,
-              z: s.z,
-              yaw: s.yaw,
-            })),
-            remainingMs: stepped.repositionRemainingMs,
-          });
-        }
-
-        const now = performance.now();
-        const prevSec = Math.ceil(curr.repositionRemainingMs / 1000);
-        const nextSec = Math.ceil(stepped.repositionRemainingMs / 1000);
-        if (prevSec !== nextSec || now - lastSyncEmit >= 250) {
-          lastSyncEmit = now;
-          setSniper3dMatch(stepped);
-        } else {
-          // Keep ref up to date between UI timer ticks
-          sniper3dMatchRef.current = stepped;
-        }
-      }, 66);
-
-      return () => window.clearInterval(interval);
-    }
-
-    if (sniper3dMatch.phase === 'AIM_SHOOT') {
-      const active = sniper3dMatch.soldiers[sniper3dMatch.turnIndex];
-      if (!active || !active.isAI || sniper3dMatch.aiTakeoverPlayerId) return;
-
-      const hasHumanPartner =
-        sniper3dMatch.teamMode === '2v2' &&
-        sniper3dMatch.soldiers.some((s) => s.team === active.team && !s.isAI);
-      const delay = hasHumanPartner ? SNIPER3D_AI_TAKEOVER_MS : 850;
-
-      const timer = registerTimeout(() => {
-        const latest = sniper3dMatchRef.current;
-        if (!latest || latest.phase !== 'AIM_SHOOT' || latest.aiTakeoverPlayerId) {
-          return;
-        }
-        const currActive = latest.soldiers[latest.turnIndex];
-        if (!currActive || !currActive.isAI) return;
-        const aimPt = chooseSniper3DAiAimPoint(latest, currActive.id);
-        const next = computeAuthoritativeSniperShot(latest, currActive.id, aimPt);
+      if (game === 'soccer' && soccerMatchRef.current) {
+        const next = { ...soccerMatchRef.current, aiTakeoverPlayerId: localPlayerId };
+        setSoccerMatch(next);
+        if (next.mode === 'online') peer.sendMessage({ type: 'SOCCER_STATE_SYNC', state: next });
+      } else if (game === 'dots' && dotsMatchRef.current) {
+        const next = { ...dotsMatchRef.current, aiTakeoverPlayerId: localPlayerId };
+        setDotsMatch(next);
+        if (next.mode === 'online') peer.sendMessage({ type: 'DOTS_STATE_SYNC', state: next });
+      } else if (game === 'bricks' && bricksMatchRef.current) {
+        const next = { ...bricksMatchRef.current, aiTakeoverPlayerId: localPlayerId };
+        setBricksMatch(next);
+        if (next.mode === 'online') peer.sendMessage({ type: 'BRICKS_STATE_SYNC', state: next });
+      } else if (game === 'ludo' && ludoMatchRef.current) {
+        const next = { ...ludoMatchRef.current, aiTakeoverPlayerId: localPlayerId };
+        setLudoMatch(next);
+        if (next.mode === 'online') peer.sendMessage({ type: 'LUDO_STATE_SYNC', state: next });
+      } else if (game === 'sniper3d' && sniper3dMatchRef.current) {
+        const next = { ...sniper3dMatchRef.current, aiTakeoverPlayerId: localPlayerId };
         setSniper3dMatch(next);
-        if (latest.mode === 'online' && next.lastShotEvent) {
-          sendMessageRef.current({
-            type: 'SNIPER3D_SHOT_FIRED',
-            shotEvent: next.lastShotEvent,
-            nextState: next,
-          });
-        }
-      }, delay);
-
-      return () => window.clearTimeout(timer);
-    }
-
-    if (sniper3dMatch.phase === 'BULLET_FLIGHT') {
-      const durationMs = (sniper3dMatch.lastShotEvent?.duration ?? 0.25) * 1000;
-      const timer = registerTimeout(() => {
-        const latest = sniper3dMatchRef.current;
-        if (!latest || latest.phase !== 'BULLET_FLIGHT') return;
-        const next = advanceSniper3DTurnOrFinish(latest);
-        next.soldiers.forEach((s) => {
-          sniper3dPositionsRef.current[s.id] = { x: s.x, z: s.z, yaw: s.yaw };
-        });
-        setSniper3dMatch(next);
-        if (latest.mode === 'online') {
-          sendMessageRef.current({ type: 'SNIPER3D_STATE_SYNC', state: next });
-        }
-      }, durationMs + 950);
-
-      return () => window.clearTimeout(timer);
-    }
-  }, [isRoomHost, registerTimeout, sniper3dMatch]);
-
-  const handleSniper3DLocalMove = useCallback(
-    (unitId: Sniper3DUnitId, x: number, z: number, yaw: number) => {
-      sniper3dPositionsRef.current[unitId] = { x, z, yaw };
-      const curr = sniper3dMatchRef.current;
-      if (curr?.mode === 'online' && !isRoomHost) {
-        sendMessageRef.current({
-          type: 'SNIPER3D_MOVE',
-          unitId,
-          x,
-          z,
-          yaw,
-          playerId: localPlayerId,
-        });
+        if (next.mode === 'online') peer.sendMessage({ type: 'SNIPER3D_STATE_SYNC', state: next });
       }
     },
-    [isRoomHost, localPlayerId]
+    [localPlayerId, peer]
   );
-
-  const handleSniper3DRequestFire = useCallback(
-    (targetPoint: { x: number; y: number; z: number }) => {
-      const curr = sniper3dMatchRef.current;
-      if (!curr || curr.phase !== 'AIM_SHOOT') return;
-      const active = curr.soldiers[curr.turnIndex];
-      if (!active || active.hp <= 0) return;
-
-      if (curr.mode === 'online' && !isRoomHost) {
-        sendMessageRef.current({
-          type: 'SNIPER3D_SHOT_REQUEST',
-          unitId: active.id,
-          targetPoint,
-          playerId: localPlayerId,
-        });
-        return;
-      }
-
-      const next = computeAuthoritativeSniperShot(curr, active.id, targetPoint);
-      setSniper3dMatch(next);
-      if (curr.mode === 'online' && next.lastShotEvent) {
-        sendMessageRef.current({
-          type: 'SNIPER3D_SHOT_FIRED',
-          shotEvent: next.lastShotEvent,
-          nextState: next,
-        });
-      }
-    },
-    [isRoomHost, localPlayerId]
-  );
-
-  const handleSniper3DSkipReposition = useCallback(() => {
-    const curr = sniper3dMatchRef.current;
-    if (!curr || curr.phase !== 'REPOSITION') return;
-    if (curr.mode === 'online' && !isRoomHost) {
-      sendMessageRef.current({
-        type: 'SNIPER3D_SKIP_REPOSITION',
-        playerId: localPlayerId,
-      });
-      return;
-    }
-    const syncedSoldiers = curr.soldiers.map((s) => {
-      const pos = sniper3dPositionsRef.current[s.id];
-      return pos ? { ...s, x: pos.x, z: pos.z, yaw: pos.yaw } : s;
-    });
-    const next = enterSniper3DAimPhase({ ...curr, soldiers: syncedSoldiers });
-    setSniper3dMatch(next);
-    if (curr.mode === 'online') {
-      sendMessageRef.current({ type: 'SNIPER3D_STATE_SYNC', state: next });
-    }
-  }, [isRoomHost, localPlayerId]);
-
-  const handleSniper3DRematch = useCallback(() => {
-    const curr = sniper3dMatchRef.current;
-    if (!curr) return;
-    if (curr.mode === 'solo') {
-      const fresh = createInitialSniper3DState({
-        mode: 'solo',
-        teamMode: curr.teamMode,
-        aiDifficulty: curr.aiDifficulty,
-        hostName: playerNameRef.current || 'Player 1',
-        guestName: curr.guestName,
-      });
-      const pMap: Record<string, { x: number; z: number; yaw: number }> = {};
-      fresh.soldiers.forEach((s) => {
-        pMap[s.id] = { x: s.x, z: s.z, yaw: s.yaw };
-      });
-      sniper3dPositionsRef.current = pMap;
-      setSniper3dMatch(fresh);
-      return;
-    }
-
-    if (!isRoomHost) {
-      sendMessageRef.current({
-        type: 'SNIPER3D_REMATCH_READY',
-        playerId: localPlayerId,
-      });
-      setSniper3dMatch({
-        ...curr,
-        rematchReadyIds: Array.from(new Set([...curr.rematchReadyIds, localPlayerId])),
-      });
-      return;
-    }
-
-    const readyIds = Array.from(new Set([...curr.rematchReadyIds, localPlayerId]));
-    const humans = curr.soldiers.filter((s) => !s.isAI).map((s) => s.playerId);
-    if (humans.every((id) => readyIds.includes(id))) {
-      const firstGuest = Object.entries(peerNamesRef.current)[0];
-      const fresh = createInitialSniper3DState({
-        mode: 'online',
-        teamMode: curr.teamMode,
-        teamSlots: cricketSlotsRef.current,
-        aiDifficulty: curr.aiDifficulty,
-        hostName: playerNameRef.current || 'Player 1',
-        guestName: firstGuest?.[1] || 'Opponent',
-        guestPeerId: firstGuest?.[0] ?? null,
-      });
-      const pMap: Record<string, { x: number; z: number; yaw: number }> = {};
-      fresh.soldiers.forEach((s) => {
-        pMap[s.id] = { x: s.x, z: s.z, yaw: s.yaw };
-      });
-      sniper3dPositionsRef.current = pMap;
-      setSniper3dMatch(fresh);
-      sendMessageRef.current({ type: 'SNIPER3D_STATE_SYNC', state: fresh });
-    } else {
-      const next = { ...curr, rematchReadyIds: readyIds };
-      setSniper3dMatch(next);
-      sendMessageRef.current({ type: 'SNIPER3D_STATE_SYNC', state: next });
-    }
-  }, [isRoomHost, localPlayerId]);
 
   // =========================================================================
   // RENDER ACTIVE ARENA OR LOBBY
   // =========================================================================
-  const firstOpponentName = Object.values(peerNames)[0] ?? null;
-
-  return (
-    <>
-      {/* 1. WALL SNIPER 3D ARENA */}
-      {sniper3dMatch && activeGame === 'sniper3d' ? (
-        <WallSniper3DArena
-          match={sniper3dMatch}
-          positionsOverrideRef={sniper3dPositionsRef}
-          localPlayerId={localPlayerId}
-          isRoomHost={isRoomHost}
-          askPending={askPending}
-          connectionStatus={peer.status}
-          muted={muted}
-          onToggleMute={() => setMuted((m) => !m)}
-          onReconnect={peer.reconnect}
-          onExit={handleExitToLobby}
-          onSwitchGame={handleSwitchGame}
-          onLocalMove={handleSniper3DLocalMove}
-          onRequestFire={handleSniper3DRequestFire}
-          onSkipReposition={handleSniper3DSkipReposition}
-          onAskForTurn={handleAskForTurn}
-          onPlayAITurn={() => handlePlayAITurn('sniper3d')}
-          onRematch={handleSniper3DRematch}
-          messages={messages}
-          unreadCount={unreadCount}
-          floatingBubble={floatingBubble}
-          onOpenChatDrawer={() => {
-            setChatOpen(true);
-            setUnreadCount(0);
-          }}
-        />
-      ) : cricketMatch && activeGame === 'cricket' ? (
-        cricketMatch.phase === 'TOSS' ? (
+  const renderActiveGame = () => {
+    // 1. HAND CRICKET PRO
+    if (cricketMatch) {
+      const m = cricketMatch;
+      const effectiveCricketSide = getLocalCricketSide(
+        m,
+        localPlayerId,
+        localSide
+      );
+      if (m.phase === 'TOSS') {
+        return (
           <TossScreen
-            match={cricketMatch}
+            match={m}
             localSide={localSide}
             localPlayerId={localPlayerId}
             connectionStatus={peer.status}
             muted={muted}
-            onToggleMute={() => setMuted((m) => !m)}
+            onToggleMute={handleToggleMute}
             onReconnect={peer.reconnect}
-            onExit={handleExitToLobby}
-            onSwitchGame={handleSwitchGame}
-            onGuestCall={(call) => {
-              if (cricketMatch.mode === 'online' && !isRoomHost) {
-                sendMessageRef.current({
-                  type: 'TOSS_CALL',
-                  call,
-                  playerId: localPlayerId,
-                });
+            onExit={handleLeaveToLobby}
+            onGuestCall={(call: CoinSide) => {
+              soundEngine.playTap();
+              if (m.mode === 'online' && !isRoomHost) {
+                peer.sendMessage({ type: 'TOSS_CALL', call, playerId: localPlayerId });
               } else {
-                const next: MatchState = {
-                  ...cricketMatch,
-                  toss: {
-                    ...cricketMatch.toss,
-                    stage: 'READY_TO_FLIP',
-                    guestCall: call,
-                  },
-                };
-                setCricketMatch(next);
-                if (cricketMatch.mode === 'online') {
-                  sendMessageRef.current({ type: 'CRICKET_STATE_SYNC', state: next });
-                }
+                setCricketMatch((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        toss: { ...prev.toss, stage: 'READY_TO_FLIP', guestCall: call },
+                      }
+                    : prev
+                );
               }
             }}
-            onHostFlip={handleCricketHostFlip}
-            onWinnerChoose={(firstBatterSide) => {
-              if (cricketMatch.mode === 'online' && !isRoomHost) {
-                sendMessageRef.current({
+            onHostFlip={() => {
+              if (!isRoomHost || m.toss.stage !== 'READY_TO_FLIP') return;
+              soundEngine.playCoinFlip();
+              const coinResult: CoinSide = getRandomCoinSide();
+              const callerSide: PlayerSide =
+                m.mode === 'solo'
+                  ? 'host'
+                  : m.teamMode === '2v2' &&
+                      m.teamPlayers &&
+                      !hasHumanOnTeam(m.teamPlayers, 'B')
+                    ? 'host'
+                    : 'guest';
+              const winnerSide: PlayerSide =
+                m.toss.guestCall === coinResult
+                  ? callerSide
+                  : callerSide === 'host'
+                    ? 'guest'
+                    : 'host';
+
+              const flipping: MatchState = {
+                ...m,
+                toss: {
+                  ...m.toss,
+                  stage: 'FLIPPING',
+                  coinResult,
+                  winnerSide,
+                },
+              };
+              setCricketMatch(flipping);
+              if (m.mode === 'online') {
+                peer.sendMessage({
+                  type: 'TOSS_FLIP_START',
+                  coinResult,
+                  winnerSide,
+                });
+              }
+
+              scheduleTimeout(() => {
+                setCricketMatch((prev) => {
+                  if (!prev) return prev;
+                  const next: MatchState = {
+                    ...prev,
+                    toss: { ...prev.toss, stage: 'CHOOSE_INNINGS' },
+                  };
+                  if (next.mode === 'online') {
+                    peer.sendMessage({ type: 'CRICKET_STATE_SYNC', state: next });
+                  }
+                  return next;
+                });
+              }, 1150);
+            }}
+            onWinnerChoose={(firstBatterSide: PlayerSide) => {
+              soundEngine.playLock();
+              if (m.mode === 'online' && !isRoomHost) {
+                peer.sendMessage({
                   type: 'TOSS_DECISION',
                   firstBatterSide,
                   playerId: localPlayerId,
                 });
-                return;
-              }
-              const roles =
-                cricketMatch.teamMode === '2v2' && cricketMatch.teamPlayers
-                  ? assign2v2InningsPlayers(
-                      cricketMatch.teamPlayers,
-                      firstBatterSide
-                    )
-                  : undefined;
-              const next: MatchState = {
-                ...cricketMatch,
-                phase: 'PLAYING',
-                battingSide: firstBatterSide,
-                strikerId: roles?.strikerId ?? cricketMatch.strikerId,
-                nonStrikerId: roles?.nonStrikerId ?? cricketMatch.nonStrikerId,
-                activeBowlerId: roles?.activeBowlerId ?? cricketMatch.activeBowlerId,
-                toss: { ...cricketMatch.toss, firstBatterSide },
-              };
-              setCricketMatch(next);
-              if (cricketMatch.mode === 'online') {
-                sendMessageRef.current({ type: 'CRICKET_STATE_SYNC', state: next });
+              } else {
+                const updated = startCricketMatchFromToss(m, firstBatterSide);
+                setCricketMatch(updated);
+                if (m.mode === 'online') {
+                  peer.sendMessage({ type: 'CRICKET_STATE_SYNC', state: updated });
+                }
               }
             }}
           />
-        ) : (
-          <>
-            <MatchArena
-              match={cricketMatch}
+        );
+      }
+
+      const activeCricketTarget =
+        m.battingSide === effectiveCricketSide
+          ? m.teamPlayers?.find((p) => p.id === m.strikerId)
+          : m.teamPlayers?.find((p) => p.id === m.activeBowlerId);
+
+      return (
+        <>
+          <MatchArena
+            match={m}
+            localSide={localSide}
+            localPlayerId={localPlayerId}
+            isRoomHost={isRoomHost}
+            localPick={cricketLocalPick}
+            connectionStatus={peer.status}
+            muted={muted}
+            onToggleMute={handleToggleMute}
+            onReconnect={peer.reconnect}
+            onExit={handleLeaveToLobby}
+            onAnimatingChange={setCricketAnimating}
+            onPickNumber={(num: HandNumber) => {
+              if (m.phase !== 'PLAYING' || cricketLocalPick !== null || cricketAnimating) return;
+              soundEngine.playLock();
+              setCricketLocalPick(num);
+              if (m.mode === 'online' && !isRoomHost) {
+                peer.sendMessage({
+                  type: 'PICK_SUBMIT',
+                  ballNumber: m.ballLog.length + 1,
+                  value: num,
+                  playerId: localPlayerId,
+                });
+              } else {
+                trySubmitCricketPickOnHost(effectiveCricketSide, num);
+              }
+            }}
+            onToggleBatForAI={(enabled) => {
+              if (m.mode === 'online' && !isRoomHost) {
+                peer.sendMessage({
+                  type: 'CRICKET_BAT_FOR_AI',
+                  playerId: localPlayerId,
+                  enabled,
+                });
+              } else {
+                const next: MatchState = { ...m, batForAITakeover: enabled };
+                setCricketMatch(next);
+                if (m.mode === 'online') {
+                  peer.sendMessage({ type: 'CRICKET_STATE_SYNC', state: next });
+                }
+              }
+            }}
+            onToggleBowlForAI={(enabled) => {
+              if (m.mode === 'online' && !isRoomHost) {
+                peer.sendMessage({
+                  type: 'CRICKET_BOWL_FOR_AI',
+                  playerId: localPlayerId,
+                  enabled,
+                });
+              } else {
+                const next: MatchState = { ...m, bowlForAITakeover: enabled };
+                setCricketMatch(next);
+                if (m.mode === 'online') {
+                  peer.sendMessage({ type: 'CRICKET_STATE_SYNC', state: next });
+                }
+              }
+            }}
+            onAskForTurn={
+              activeCricketTarget && !activeCricketTarget.isAI
+                ? () =>
+                    handleAskForTurn(
+                      'cricket',
+                      activeCricketTarget.id,
+                      activeCricketTarget.name,
+                      activeCricketTarget.team
+                    )
+                : undefined
+            }
+            askPending={askPending}
+            onStartNextInnings={() => {
+              soundEngine.playTap();
+              if (m.mode === 'online' && !isRoomHost) {
+                peer.sendMessage({ type: 'START_NEXT_INNINGS' });
+              } else {
+                const next = transitionToNextInnings(m);
+                cricketPicksRef.current = {
+                  ballNumber: next.ballLog.length,
+                  host: null,
+                  guest: null,
+                };
+                setCricketLocalPick(null);
+                setCricketMatch(next);
+                if (m.mode === 'online') {
+                  peer.sendMessage({ type: 'CRICKET_STATE_SYNC', state: next });
+                }
+              }
+            }}
+            messages={messages}
+            unreadCount={unreadCount}
+            floatingBubble={floatingBubble}
+            onSendChat={handleSendChat}
+            onOpenChatDrawer={handleOpenChatDrawer}
+          />
+
+          {m.phase === 'MATCH_OVER' && (
+            <PostMatchModal
+              match={m}
               localSide={localSide}
               localPlayerId={localPlayerId}
-              isRoomHost={isRoomHost}
-              localPick={localPick}
-              connectionStatus={peer.status}
-              muted={muted}
-              onToggleMute={() => setMuted((m) => !m)}
-              onReconnect={peer.reconnect}
-              onExit={handleExitToLobby}
-              onSwitchGame={handleSwitchGame}
-              onPickNumber={(num) => {
-                if (cricketMatch.phase !== 'PLAYING') return;
-                soundEngine.playLock();
-                setLocalPick(num);
-                const myPlayer = cricketMatch.teamPlayers?.find(
-                  (p) => p.id === localPlayerId
-                );
-                const myEffectiveSide: PlayerSide =
-                  cricketMatch.teamMode === '2v2' && myPlayer
-                    ? myPlayer.team === 'A'
-                      ? 'host'
-                      : 'guest'
-                    : localSide;
-
-                if (cricketMatch.mode === 'online' && !isRoomHost) {
-                  sendMessageRef.current({
-                    type: 'PICK_SUBMIT',
-                    ballNumber: cricketMatch.ballLog.length + 1,
-                    value: num,
-                    playerId: localPlayerId,
-                  });
+              onPlayAgain={() => {
+                soundEngine.playTap();
+                if (m.mode === 'solo') {
+                  cricketPicksRef.current = { ballNumber: 0, host: null, guest: null };
+                  setCricketLocalPick(null);
+                  setCricketMatch(createRematchState(m));
                   return;
                 }
-                if (myEffectiveSide === 'host') {
-                  cricketPicksRef.current.host = num;
-                } else {
-                  cricketPicksRef.current.guest = num;
-                }
-                const next: MatchState = {
-                  ...cricketMatch,
-                  hostLocked:
-                    myEffectiveSide === 'host' ? true : cricketMatch.hostLocked,
-                  guestLocked:
-                    myEffectiveSide === 'guest' ? true : cricketMatch.guestLocked,
-                };
-                setCricketMatch(next);
-                if (cricketMatch.mode === 'online') {
-                  sendMessageRef.current({ type: 'CRICKET_STATE_SYNC', state: next });
-                }
-              }}
-              onToggleBatForAI={(enabled) => {
-                if (cricketMatch.mode === 'online' && !isRoomHost) {
-                  sendMessageRef.current({
-                    type: 'CRICKET_BAT_FOR_AI',
-                    playerId: localPlayerId,
-                    enabled,
-                  });
-                } else {
-                  const next = { ...cricketMatch, batForAITakeover: enabled };
-                  setCricketMatch(next);
-                  if (cricketMatch.mode === 'online') {
-                    sendMessageRef.current({ type: 'CRICKET_STATE_SYNC', state: next });
-                  }
-                }
-              }}
-              onToggleBowlForAI={(enabled) => {
-                if (cricketMatch.mode === 'online' && !isRoomHost) {
-                  sendMessageRef.current({
-                    type: 'CRICKET_BOWL_FOR_AI',
-                    playerId: localPlayerId,
-                    enabled,
-                  });
-                } else {
-                  const next = { ...cricketMatch, bowlForAITakeover: enabled };
-                  setCricketMatch(next);
-                  if (cricketMatch.mode === 'online') {
-                    sendMessageRef.current({ type: 'CRICKET_STATE_SYNC', state: next });
-                  }
-                }
-              }}
-              onAskForTurn={handleAskForTurn}
-              askPending={askPending}
-              onStartNextInnings={() => {
-                if (cricketMatch.mode === 'online' && !isRoomHost) {
-                  sendMessageRef.current({ type: 'START_NEXT_INNINGS' });
-                  return;
-                }
-                cricketPicksRef.current = { host: null, guest: null };
-                setLocalPick(null);
-                const next = transitionToNextInnings(cricketMatch);
-                setCricketMatch(next);
-                if (cricketMatch.mode === 'online') {
-                  sendMessageRef.current({ type: 'CRICKET_STATE_SYNC', state: next });
-                }
-              }}
-              messages={messages}
-              unreadCount={unreadCount}
-              floatingBubble={floatingBubble}
-              onSendChat={handleSendChat}
-              onOpenChatDrawer={() => {
-                setChatOpen(true);
-                setUnreadCount(0);
-              }}
-            />
-
-            {cricketMatch.phase === 'MATCH_OVER' && (
-              <PostMatchModal
-                match={cricketMatch}
-                localSide={localSide}
-                localPlayerId={localPlayerId}
-                onPlayAgain={() => {
-                  if (cricketMatch.mode === 'solo') {
-                    cricketPicksRef.current = { host: null, guest: null };
-                    setLocalPick(null);
-                    setCricketMatch(createRematchState(cricketMatch));
-                    return;
-                  }
-                  if (!isRoomHost) {
-                    sendMessageRef.current({
-                      type: 'REMATCH_READY',
-                      side: localSide,
-                      playerId: localPlayerId,
-                    });
-                    return;
-                  }
-                  const readyIds = Array.from(
-                    new Set([...(cricketMatch.rematchReadyIds ?? []), localPlayerId])
+                if (isRoomHost) {
+                  const nextReady = Array.from(
+                    new Set([...(m.rematchReadyIds ?? []), 'host'])
                   );
                   const humans =
-                    cricketMatch.teamMode === '2v2' && cricketMatch.teamPlayers
-                      ? cricketMatch.teamPlayers.filter((p) => !p.isAI).map((p) => p.id)
-                      : ['host', ...Object.keys(peerNames).slice(0, 1)];
-                  if (humans.every((id) => readyIds.includes(id))) {
-                    cricketPicksRef.current = { host: null, guest: null };
-                    setLocalPick(null);
-                    const fresh = createRematchState(cricketMatch);
+                    m.teamMode === '2v2' && m.teamPlayers
+                      ? m.teamPlayers.filter((p) => !p.isAI).map((p) => p.id)
+                      : ['host', ...Array.from(guestPeersRef.current.keys())];
+                  if (humans.every((id) => nextReady.includes(id))) {
+                    const fresh = createRematchState(m);
+                    cricketPicksRef.current = { ballNumber: 0, host: null, guest: null };
+                    setCricketLocalPick(null);
                     setCricketMatch(fresh);
-                    sendMessageRef.current({ type: 'REMATCH_START', state: fresh });
+                    peer.sendMessage({ type: 'REMATCH_START', state: fresh });
                   } else {
-                    const next = {
-                      ...cricketMatch,
-                      rematchReadyIds: readyIds,
+                    const updated: MatchState = {
+                      ...m,
+                      rematchReadyIds: nextReady,
                       hostRematchReady: true,
                     };
-                    setCricketMatch(next);
-                    sendMessageRef.current({ type: 'CRICKET_STATE_SYNC', state: next });
+                    setCricketMatch(updated);
+                    peer.sendMessage({ type: 'CRICKET_STATE_SYNC', state: updated });
                   }
-                }}
-                onExitLobby={handleExitToLobby}
-              />
-            )}
-          </>
-        )
-      ) : soccerMatch && activeGame === 'soccer' ? (
+                } else {
+                  peer.sendMessage({
+                    type: 'REMATCH_READY',
+                    side: localSide,
+                    playerId: localPlayerId,
+                  });
+                }
+              }}
+              onExitLobby={handleLeaveToLobby}
+            />
+          )}
+        </>
+      );
+    }
+
+    // 2. FLICK SOCCER
+    if (soccerMatch) {
+      const s = soccerMatch;
+      const activeSoccerTarget =
+        s.teamMode === '2v2'
+          ? s.teamPlayers?.find((p) => p.id === s.activeTurnPlayerId) ??
+            getPlayerAtTurnSlot(s.teamPlayers, s.turnSlotIndex)
+          : undefined;
+
+      return (
         <FlickSoccerArena
-          match={soccerMatch}
+          match={s}
           localSide={localSide}
           localPlayerId={localPlayerId}
           isRoomHost={isRoomHost}
           askPending={askPending}
           connectionStatus={peer.status}
           muted={muted}
-          onToggleMute={() => setMuted((m) => !m)}
+          onToggleMute={handleToggleMute}
           onReconnect={peer.reconnect}
-          onExit={handleExitToLobby}
-          onSwitchGame={handleSwitchGame}
-          incomingShot={incomingSoccerShot}
-          onClearIncomingShot={() => setIncomingSoccerShot(null)}
+          onExit={handleLeaveToLobby}
+          incomingShot={soccerIncomingShot}
+          onClearIncomingShot={() => setSoccerIncomingShot(null)}
           onLocalShotFired={(shotId, puckIndex, vx, vy) => {
-            const curr = soccerMatchRef.current;
-            if (!curr) return;
-            const next = { ...curr, phase: 'SIMULATING' as const, shotCount: shotId };
-            setSoccerMatch(next);
-            if (curr.mode === 'online') {
-              sendMessageRef.current({
+            setSoccerMatch((prev) =>
+              prev ? { ...prev, phase: 'SIMULATING' } : prev
+            );
+            if (s.mode === 'online') {
+              peer.sendMessage({
                 type: 'SOCCER_SHOT',
                 shotId,
-                shooterSide: curr.turnSide,
+                shooterSide: s.turnSide,
                 shooterId: localPlayerId,
                 puckIndex,
                 vx,
@@ -2940,211 +2657,254 @@ export function App() {
               });
             }
           }}
-          onShotResolved={({ shotId, pucks, ball, goalScoredBy }) => {
-            const curr = soccerMatchRef.current;
-            if (!curr) return;
-            const nextHostScore = curr.hostScore + (goalScoredBy === 'host' ? 1 : 0);
-            const nextGuestScore = curr.guestScore + (goalScoredBy === 'guest' ? 1 : 0);
-            const isOver =
-              nextHostScore >= curr.targetGoals || nextGuestScore >= curr.targetGoals;
-            const winnerSide: PlayerSide | null = isOver
-              ? nextHostScore >= curr.targetGoals
-                ? 'host'
-                : 'guest'
-              : null;
+          onShotResolved={({
+            pucks,
+            ball,
+            goalScoredBy,
+          }: {
+            shotId: number;
+            pucks: SoccerPuck[];
+            ball: SoccerBall;
+            goalScoredBy: PlayerSide | null;
+          }) => {
+            if (!isRoomHost && s.mode === 'online') return;
+            const cur = soccerMatchRef.current;
+            if (!cur || cur.phase === 'MATCH_OVER') return;
 
-            const is2v2 = curr.teamMode === '2v2' && Boolean(curr.teamPlayers);
-            const nextSlot = is2v2 ? (curr.turnSlotIndex + 1) % 4 : curr.turnSlotIndex;
+            const nextHostScore =
+              cur.hostScore + (goalScoredBy === 'host' ? 1 : 0);
+            const nextGuestScore =
+              cur.guestScore + (goalScoredBy === 'guest' ? 1 : 0);
+            const wonSide: PlayerSide | null =
+              nextHostScore >= cur.targetGoals
+                ? 'host'
+                : nextGuestScore >= cur.targetGoals
+                  ? 'guest'
+                  : null;
+
+            const is2v2 = cur.teamMode === '2v2' && Boolean(cur.teamPlayers);
+            const nextSlot =
+              goalScoredBy !== null
+                ? advanceTurnSlotToSide(
+                    cur.turnSlotIndex,
+                    goalScoredBy === 'host' ? 'guest' : 'host'
+                  )
+                : is2v2
+                  ? (cur.turnSlotIndex + 1) % 4
+                  : cur.turnSlotIndex;
             const nextTurnSide: PlayerSide = is2v2
               ? getTurnSideForSlot(nextSlot)
-              : curr.turnSide === 'host'
-                ? 'guest'
-                : 'host';
-            const nextPlayer = is2v2
-              ? getPlayerAtTurnSlot(curr.teamPlayers, nextSlot)
+              : goalScoredBy !== null
+                ? goalScoredBy === 'host'
+                  ? 'guest'
+                  : 'host'
+                : cur.turnSide === 'host'
+                  ? 'guest'
+                  : 'host';
+            const nextActivePlayer = is2v2
+              ? getPlayerAtTurnSlot(cur.teamPlayers, nextSlot)
               : undefined;
 
-            if (goalScoredBy) {
-              soundEngine.playGoalCheer();
-              const goalState: SoccerMatchState = {
-                ...curr,
+            const resolvedState: SoccerMatchState = {
+              ...cur,
+              pucks,
+              ball,
+              hostScore: nextHostScore,
+              guestScore: nextGuestScore,
+              turnSide: nextTurnSide,
+              turnSlotIndex: nextSlot,
+              activeTurnPlayerId: nextActivePlayer?.id,
+              aiTakeoverPlayerId: null,
+              shotCount: cur.shotCount + 1,
+              lastGoalBy: goalScoredBy,
+              winnerSide: wonSide,
+              phase: wonSide
+                ? 'MATCH_OVER'
+                : goalScoredBy
+                  ? 'GOAL_CELEBRATION'
+                  : 'AIMING',
+            };
+
+            setSoccerMatch(resolvedState);
+            if (cur.mode === 'online' && peer.role === 'host') {
+              peer.sendMessage({
+                type: 'SOCCER_SNAPSHOT',
+                shotId: cur.shotCount + 1,
+                pucks,
+                ball,
                 hostScore: nextHostScore,
                 guestScore: nextGuestScore,
-                shotCount: shotId,
-                pucks,
-                ball,
-                lastGoalBy: goalScoredBy,
-                winnerSide,
-                phase: isOver ? 'MATCH_OVER' : 'GOAL_CELEBRATION',
-                aiTakeoverPlayerId: null,
-              };
-              setSoccerMatch(goalState);
-              if (curr.mode === 'online') {
-                sendMessageRef.current({ type: 'SOCCER_STATE_SYNC', state: goalState });
-              }
-              if (!isOver) {
-                registerTimeout(() => {
-                  const latest = soccerMatchRef.current;
-                  if (!latest || latest.phase !== 'GOAL_CELEBRATION') return;
-                  const kickoff = createKickoffFormation();
-                  const concededSide: PlayerSide =
-                    goalScoredBy === 'host' ? 'guest' : 'host';
-                  const kickSlot = is2v2
-                    ? advanceTurnSlotToSide(latest.turnSlotIndex, concededSide)
-                    : latest.turnSlotIndex;
-                  const kickPlayer = is2v2
-                    ? getPlayerAtTurnSlot(latest.teamPlayers, kickSlot)
-                    : undefined;
-                  const resetState: SoccerMatchState = {
-                    ...latest,
-                    phase: 'AIMING',
-                    turnSide: concededSide,
-                    turnSlotIndex: kickSlot,
-                    activeTurnPlayerId: kickPlayer?.id,
-                    pucks: kickoff.pucks,
-                    ball: kickoff.ball,
-                  };
-                  soundEngine.playWhistle();
-                  setSoccerMatch(resetState);
-                  if (latest.mode === 'online') {
-                    sendMessageRef.current({
-                      type: 'SOCCER_STATE_SYNC',
-                      state: resetState,
-                    });
-                  }
-                }, 1600);
-              }
-            } else {
-              const nextState: SoccerMatchState = {
-                ...curr,
-                phase: 'AIMING',
-                shotCount: shotId,
                 turnSide: nextTurnSide,
                 turnSlotIndex: nextSlot,
-                activeTurnPlayerId: nextPlayer?.id,
-                aiTakeoverPlayerId: null,
-                pucks,
-                ball,
-              };
-              setSoccerMatch(nextState);
-              if (curr.mode === 'online') {
-                sendMessageRef.current({ type: 'SOCCER_STATE_SYNC', state: nextState });
-              }
+                activeTurnPlayerId: nextActivePlayer?.id,
+                phase: resolvedState.phase,
+                lastGoalBy: goalScoredBy,
+                winnerSide: wonSide,
+              });
+            }
+
+            if (goalScoredBy && !wonSide) {
+              scheduleTimeout(() => {
+                const latest = soccerMatchRef.current;
+                if (!latest || latest.phase !== 'GOAL_CELEBRATION') return;
+                const kickoff = createKickoffFormation();
+                const resetState: SoccerMatchState = {
+                  ...latest,
+                  phase: 'AIMING',
+                  pucks: kickoff.pucks,
+                  ball: kickoff.ball,
+                };
+                setSoccerMatch(resetState);
+                if (latest.mode === 'online' && peer.role === 'host') {
+                  peer.sendMessage({
+                    type: 'SOCCER_KICKOFF_RESET',
+                    kickOffSide: resetState.turnSide,
+                    turnSlotIndex: resetState.turnSlotIndex,
+                    activeTurnPlayerId: resetState.activeTurnPlayerId,
+                    pucks: kickoff.pucks,
+                    ball: kickoff.ball,
+                  });
+                }
+              }, 1700);
             }
           }}
           onTurnTimeout={() => {
-            const curr = soccerMatchRef.current;
-            if (!curr || curr.phase !== 'AIMING') return;
-            const is2v2 = curr.teamMode === '2v2' && Boolean(curr.teamPlayers);
-            const nextSlot = is2v2 ? (curr.turnSlotIndex + 1) % 4 : curr.turnSlotIndex;
+            if (!isRoomHost && s.mode === 'online') return;
+            const cur = soccerMatchRef.current;
+            if (!cur || cur.phase !== 'AIMING') return;
+            const is2v2 = cur.teamMode === '2v2' && Boolean(cur.teamPlayers);
+            const nextSlot = is2v2 ? (cur.turnSlotIndex + 1) % 4 : cur.turnSlotIndex;
             const nextSide: PlayerSide = is2v2
               ? getTurnSideForSlot(nextSlot)
-              : curr.turnSide === 'host'
+              : cur.turnSide === 'host'
                 ? 'guest'
                 : 'host';
             const nextPlayer = is2v2
-              ? getPlayerAtTurnSlot(curr.teamPlayers, nextSlot)
+              ? getPlayerAtTurnSlot(cur.teamPlayers, nextSlot)
               : undefined;
-            const nextState: SoccerMatchState = {
-              ...curr,
+            const next: SoccerMatchState = {
+              ...cur,
               turnSide: nextSide,
               turnSlotIndex: nextSlot,
               activeTurnPlayerId: nextPlayer?.id,
               aiTakeoverPlayerId: null,
             };
-            setSoccerMatch(nextState);
-            if (curr.mode === 'online') {
-              sendMessageRef.current({ type: 'SOCCER_STATE_SYNC', state: nextState });
+            setSoccerMatch(next);
+            if (cur.mode === 'online' && peer.role === 'host') {
+              peer.sendMessage({
+                type: 'SOCCER_TURN_TIMEOUT',
+                nextTurnSide: nextSide,
+                nextTurnSlotIndex: nextSlot,
+                nextActiveTurnPlayerId: nextPlayer?.id,
+              });
             }
           }}
           onRematch={() => {
-            if (soccerMatch.mode === 'solo') {
+            if (s.mode === 'solo') {
               setSoccerMatch(
                 createInitialSoccerState({
                   mode: 'solo',
-                  teamMode: soccerMatch.teamMode,
-                  aiDifficulty: soccerMatch.aiDifficulty,
-                  targetGoals: soccerMatch.targetGoals,
-                  hostName: playerName || 'Player 1',
-                  guestName: soccerMatch.guestName,
+                  teamMode: s.teamMode,
+                  aiDifficulty: s.aiDifficulty,
+                  targetGoals: s.targetGoals,
+                  hostName: playerName.trim() || 'You',
+                  guestName: aiDifficulty === 'pro' ? 'Pro AI' : 'Casual AI',
                 })
               );
               return;
             }
-            if (!isRoomHost) {
-              sendMessageRef.current({
+            if (isRoomHost) {
+              const nextReady = Array.from(
+                new Set([...(s.rematchReadyIds ?? []), 'host'])
+              );
+              const humans =
+                s.teamMode === '2v2' && s.teamPlayers
+                  ? s.teamPlayers.filter((p) => !p.isAI).map((p) => p.id)
+                  : ['host', ...Array.from(guestPeersRef.current.keys())];
+              if (humans.every((id) => nextReady.includes(id))) {
+                const fresh = createInitialSoccerState({
+                  mode: 'online',
+                  teamMode: s.teamMode,
+                  teamSlots: cricketSlots,
+                  aiDifficulty: s.aiDifficulty,
+                  targetGoals: s.targetGoals,
+                  hostName: playerName.trim() || 'Host',
+                  guestName: opponentDisplayName || 'Opponent',
+                });
+                setSoccerMatch(fresh);
+                peer.sendMessage({ type: 'SOCCER_REMATCH_START', state: fresh });
+              } else {
+                const updated: SoccerMatchState = {
+                  ...s,
+                  rematchReadyIds: nextReady,
+                  hostRematchReady: true,
+                };
+                setSoccerMatch(updated);
+                peer.sendMessage({ type: 'SOCCER_STATE_SYNC', state: updated });
+              }
+            } else {
+              peer.sendMessage({
                 type: 'SOCCER_REMATCH_READY',
                 side: localSide,
                 playerId: localPlayerId,
               });
-              return;
-            }
-            const readyIds = Array.from(
-              new Set([...(soccerMatch.rematchReadyIds ?? []), localPlayerId])
-            );
-            const humans =
-              soccerMatch.teamMode === '2v2' && soccerMatch.teamPlayers
-                ? soccerMatch.teamPlayers.filter((p) => !p.isAI).map((p) => p.id)
-                : ['host', ...Object.keys(peerNames).slice(0, 1)];
-            if (humans.every((id) => readyIds.includes(id))) {
-              const fresh = createInitialSoccerState({
-                mode: 'online',
-                teamMode: soccerMatch.teamMode,
-                teamSlots: cricketSlots,
-                aiDifficulty: soccerMatch.aiDifficulty,
-                targetGoals: soccerMatch.targetGoals,
-                hostName: playerName || 'Player 1',
-                guestName: firstOpponentName || 'Opponent',
-              });
-              setSoccerMatch(fresh);
-              sendMessageRef.current({ type: 'SOCCER_REMATCH_START', state: fresh });
-            } else {
-              const next = {
-                ...soccerMatch,
-                rematchReadyIds: readyIds,
-                hostRematchReady: true,
-              };
-              setSoccerMatch(next);
-              sendMessageRef.current({ type: 'SOCCER_STATE_SYNC', state: next });
             }
           }}
-          onAskForTurn={handleAskForTurn}
+          onAskForTurn={
+            activeSoccerTarget && !activeSoccerTarget.isAI
+              ? () =>
+                  handleAskForTurn(
+                    'soccer',
+                    activeSoccerTarget.id,
+                    activeSoccerTarget.name,
+                    activeSoccerTarget.team
+                  )
+              : undefined
+          }
           onPlayAITurn={() => handlePlayAITurn('soccer')}
           messages={messages}
           unreadCount={unreadCount}
           floatingBubble={floatingBubble}
           onSendChat={handleSendChat}
-          onOpenChatDrawer={() => {
-            setChatOpen(true);
-            setUnreadCount(0);
-          }}
+          onOpenChatDrawer={handleOpenChatDrawer}
         />
-      ) : dotsMatch && activeGame === 'dots' ? (
+      );
+    }
+
+    // 3. DOTS & BOXES
+    if (dotsMatch) {
+      const d = dotsMatch;
+      const activeDotsTarget =
+        d.teamMode === '2v2'
+          ? d.teamPlayers?.find((p) => p.id === d.activeTurnPlayerId) ??
+            getPlayerAtTurnSlot(d.teamPlayers, d.turnSlotIndex)
+          : undefined;
+
+      return (
         <DotsBoxesArena
-          match={dotsMatch}
+          match={d}
           localSide={localSide}
           localPlayerId={localPlayerId}
           isRoomHost={isRoomHost}
           askPending={askPending}
           connectionStatus={peer.status}
           muted={muted}
-          onToggleMute={() => setMuted((m) => !m)}
+          onToggleMute={handleToggleMute}
           onReconnect={peer.reconnect}
-          onExit={handleExitToLobby}
-          onSwitchGame={handleSwitchGame}
+          onExit={handleLeaveToLobby}
           onDrawLine={(orientation: DotsLineOrientation, index: number, side: PlayerSide) => {
-            if (dotsMatch.mode === 'online' && !isRoomHost) {
-              sendMessageRef.current({
+            if (d.mode === 'online' && !isRoomHost) {
+              peer.sendMessage({
                 type: 'DOTS_MOVE',
                 orientation,
                 index,
                 side,
                 playerId: localPlayerId,
-                moveNumber: dotsMatch.totalMoves + 1,
+                moveNumber: d.totalMoves + 1,
               });
               return;
             }
-            const res = applyDotsMove(dotsMatch, orientation, index, side);
+            const res = applyDotsMove(d, orientation, index, side);
             if (!res) return;
             if (res.capturedCount > 0) {
               soundEngine.playDotsCapture(res.capturedCount, res.nextState.bonusStreak);
@@ -3152,78 +2912,94 @@ export function App() {
               soundEngine.playDotsLine();
             }
             setDotsMatch(res.nextState);
-            if (dotsMatch.mode === 'online') {
-              sendMessageRef.current({
-                type: 'DOTS_STATE_SYNC',
-                state: res.nextState,
-              });
+            if (d.mode === 'online') {
+              peer.sendMessage({ type: 'DOTS_STATE_SYNC', state: res.nextState });
             }
           }}
           onRematch={() => {
-            if (dotsMatch.mode === 'solo') {
+            if (d.mode === 'solo') {
               setDotsMatch(
                 createInitialDotsState({
                   mode: 'solo',
-                  teamMode: dotsMatch.teamMode,
-                  aiDifficulty: dotsMatch.aiDifficulty,
-                  gridSize: dotsMatch.gridSize,
-                  hostName: playerName || 'Player 1',
-                  guestName: dotsMatch.guestName,
+                  teamMode: d.teamMode,
+                  aiDifficulty: d.aiDifficulty,
+                  gridSize: d.gridSize,
+                  hostName: playerName.trim() || 'You',
+                  guestName: aiDifficulty === 'pro' ? 'Pro AI' : 'Casual AI',
                 })
               );
               return;
             }
-            if (!isRoomHost) {
-              sendMessageRef.current({
+            if (isRoomHost) {
+              const nextReady = Array.from(
+                new Set([...(d.rematchReadyIds ?? []), 'host'])
+              );
+              const humans =
+                d.teamMode === '2v2' && d.teamPlayers
+                  ? d.teamPlayers.filter((p) => !p.isAI).map((p) => p.id)
+                  : ['host', ...Array.from(guestPeersRef.current.keys())];
+              if (humans.every((id) => nextReady.includes(id))) {
+                const fresh = createInitialDotsState({
+                  mode: 'online',
+                  teamMode: d.teamMode,
+                  teamSlots: cricketSlots,
+                  aiDifficulty: d.aiDifficulty,
+                  gridSize: d.gridSize,
+                  hostName: playerName.trim() || 'Host',
+                  guestName: opponentDisplayName || 'Opponent',
+                });
+                setDotsMatch(fresh);
+                peer.sendMessage({ type: 'DOTS_REMATCH_START', state: fresh });
+              } else {
+                const updated: DotsMatchState = {
+                  ...d,
+                  rematchReadyIds: nextReady,
+                  hostRematchReady: true,
+                };
+                setDotsMatch(updated);
+                peer.sendMessage({ type: 'DOTS_STATE_SYNC', state: updated });
+              }
+            } else {
+              peer.sendMessage({
                 type: 'DOTS_REMATCH_READY',
                 side: localSide,
                 playerId: localPlayerId,
               });
-              return;
-            }
-            const readyIds = Array.from(
-              new Set([...(dotsMatch.rematchReadyIds ?? []), localPlayerId])
-            );
-            const humans =
-              dotsMatch.teamMode === '2v2' && dotsMatch.teamPlayers
-                ? dotsMatch.teamPlayers.filter((p) => !p.isAI).map((p) => p.id)
-                : ['host', ...Object.keys(peerNames).slice(0, 1)];
-            if (humans.every((id) => readyIds.includes(id))) {
-              const fresh = createInitialDotsState({
-                mode: 'online',
-                teamMode: dotsMatch.teamMode,
-                teamSlots: cricketSlots,
-                aiDifficulty: dotsMatch.aiDifficulty,
-                gridSize: dotsMatch.gridSize,
-                hostName: playerName || 'Player 1',
-                guestName: firstOpponentName || 'Opponent',
-              });
-              setDotsMatch(fresh);
-              sendMessageRef.current({ type: 'DOTS_REMATCH_START', state: fresh });
-            } else {
-              const next = {
-                ...dotsMatch,
-                rematchReadyIds: readyIds,
-                hostRematchReady: true,
-              };
-              setDotsMatch(next);
-              sendMessageRef.current({ type: 'DOTS_STATE_SYNC', state: next });
             }
           }}
-          onAskForTurn={handleAskForTurn}
+          onAskForTurn={
+            activeDotsTarget && !activeDotsTarget.isAI
+              ? () =>
+                  handleAskForTurn(
+                    'dots',
+                    activeDotsTarget.id,
+                    activeDotsTarget.name,
+                    activeDotsTarget.team
+                  )
+              : undefined
+          }
           onPlayAITurn={() => handlePlayAITurn('dots')}
           messages={messages}
           unreadCount={unreadCount}
           floatingBubble={floatingBubble}
           onSendChat={handleSendChat}
-          onOpenChatDrawer={() => {
-            setChatOpen(true);
-            setUnreadCount(0);
-          }}
+          onOpenChatDrawer={handleOpenChatDrawer}
         />
-      ) : bricksMatch && activeGame === 'bricks' ? (
+      );
+    }
+
+    // 4. WORD BRICKS
+    if (bricksMatch) {
+      const b = bricksMatch;
+      const activeBricksTarget =
+        b.teamMode === '2v2'
+          ? b.teamPlayers?.find((p) => p.id === b.activeTurnPlayerId) ??
+            getPlayerAtTurnSlot(b.teamPlayers, b.turnSlotIndex)
+          : undefined;
+
+      return (
         <WordBricksArena
-          match={bricksMatch}
+          match={b}
           localSide={localSide}
           localPlayerId={localPlayerId}
           isRoomHost={isRoomHost}
@@ -3231,553 +3007,524 @@ export function App() {
           localSecret={localBricksSecret}
           connectionStatus={peer.status}
           muted={muted}
-          onToggleMute={() => setMuted((m) => !m)}
+          onToggleMute={handleToggleMute}
           onReconnect={peer.reconnect}
-          onExit={handleExitToLobby}
-          onSwitchGame={handleSwitchGame}
-          onLockSetup={(setup) => {
+          onExit={handleLeaveToLobby}
+          onLockSetup={(setup: BricksSecretSetup) => {
+            soundEngine.playLock();
             setLocalBricksSecret(setup);
-            const myTeam: TeamId =
-              bricksMatch.teamMode === '2v2' && bricksMatch.teamPlayers
-                ? bricksMatch.teamPlayers.find((p) => p.id === localPlayerId)?.team ??
-                  (localSide === 'host' ? 'A' : 'B')
-                : localSide === 'host'
-                  ? 'A'
-                  : 'B';
-            if (myTeam === 'A') setBricksTeamASecret(setup);
-            else setBricksTeamBSecret(setup);
-
-            if (bricksMatch.mode === 'online' && !isRoomHost) {
-              sendMessageRef.current({
+            if (b.mode === 'online' && !isRoomHost) {
+              peer.sendMessage({
                 type: 'BRICKS_TEAM_SECRET_SYNC',
-                team: myTeam,
+                team: 'B',
                 secret: setup,
               });
-              return;
-            }
-            const nextHostReady = myTeam === 'A' ? true : bricksMatch.hostReady;
-            const nextGuestReady = myTeam === 'B' ? true : bricksMatch.guestReady;
-            const next: BricksMatchState = {
-              ...bricksMatch,
-              hostReady: nextHostReady,
-              guestReady: nextGuestReady,
-              phase: nextHostReady && nextGuestReady ? 'PLAYING' : bricksMatch.phase,
-            };
-            setBricksMatch(next);
-            if (bricksMatch.mode === 'online') {
-              sendMessageRef.current({ type: 'BRICKS_STATE_SYNC', state: next });
+            } else {
+              hostBricksSecretRef.current = setup;
+              const next: BricksMatchState = {
+                ...b,
+                hostReady: true,
+                phase: b.guestReady ? 'PLAYING' : 'SETUP',
+              };
+              setBricksMatch(next);
+              if (b.mode === 'online') {
+                peer.sendMessage({ type: 'BRICKS_STATE_SYNC', state: next });
+              }
             }
           }}
-          onSmashBrick={(brickIndex, side) => {
-            if (bricksMatch.mode === 'online' && !isRoomHost) {
-              sendMessageRef.current({
+          onSmashBrick={(brickIndex: number, side: PlayerSide) => {
+            if (b.mode === 'online' && !isRoomHost) {
+              peer.sendMessage({
                 type: 'BRICKS_SMASH_REQUEST',
                 attackerSide: side,
                 attackerId: localPlayerId,
                 brickIndex,
-                seq: (bricksMatch.lastAction?.seq ?? 0) + 1,
+                seq: bricksSeqRef.current++,
               });
               return;
             }
-            const defenderSecret =
-              side === 'host' ? bricksTeamBSecretRef.current : bricksTeamASecretRef.current;
-            if (!defenderSecret) return;
-            const revealed =
-              side === 'host'
-                ? bricksMatch.guestRevealedSlots
-                : bricksMatch.hostRevealedSlots;
-            const evalRes = evaluateSmashAgainstSecret(
-              defenderSecret,
-              brickIndex,
-              revealed
-            );
-            if (evalRes.hit) soundEngine.playLetterFound();
-            else soundEngine.playBrickSmash();
-            const next = applyBricksSmashResult(bricksMatch, {
-              attackerSide: side,
-              brickIndex,
-              hit: evalRes.hit,
-              letter: evalRes.letter,
-              letterIndex: evalRes.letterIndex,
-              isVictory: evalRes.isVictory,
-              defenderSecretWord: evalRes.isVictory ? defenderSecret.word : undefined,
-              defenderPlacements: evalRes.isVictory
-                ? defenderSecret.placements
-                : undefined,
-              seq: (bricksMatch.lastAction?.seq ?? 0) + 1,
-            });
-            setBricksMatch(next);
-            if (bricksMatch.mode === 'online') {
-              sendMessageRef.current({ type: 'BRICKS_STATE_SYNC', state: next });
-            }
+            resolveBricksSmashOnHost(side, brickIndex);
           }}
-          onGuessWord={(guess, side) => {
-            if (bricksMatch.mode === 'online' && !isRoomHost) {
-              sendMessageRef.current({
+          onGuessWord={(guess: string, side: PlayerSide) => {
+            if (b.mode === 'online' && !isRoomHost) {
+              peer.sendMessage({
                 type: 'BRICKS_GUESS_REQUEST',
                 attackerSide: side,
                 attackerId: localPlayerId,
                 guess,
-                seq: (bricksMatch.lastAction?.seq ?? 0) + 1,
+                seq: bricksSeqRef.current++,
               });
               return;
             }
-            const defenderSecret =
-              side === 'host' ? bricksTeamBSecretRef.current : bricksTeamASecretRef.current;
-            if (!defenderSecret) return;
-            const correct =
-              guess.trim().toUpperCase() === defenderSecret.word.toUpperCase();
-            if (correct) soundEngine.playVictory();
-            else soundEngine.playWrongGuess();
-            const next = applyBricksGuessResult(bricksMatch, {
-              attackerSide: side,
-              guess: guess.trim().toUpperCase(),
-              correct,
-              defenderSecretWord: correct ? defenderSecret.word : undefined,
-              defenderPlacements: correct ? defenderSecret.placements : undefined,
-              seq: (bricksMatch.lastAction?.seq ?? 0) + 1,
-            });
-            setBricksMatch(next);
-            if (bricksMatch.mode === 'online') {
-              sendMessageRef.current({ type: 'BRICKS_STATE_SYNC', state: next });
-            }
+            resolveBricksGuessOnHost(side, guess);
           }}
           onRematch={() => {
-            if (bricksMatch.mode === 'solo') {
+            if (b.mode === 'solo') {
+              hostBricksSecretRef.current = null;
+              guestBricksSecretRef.current = createAISecretSetup(b.wordLength);
               setLocalBricksSecret(null);
-              setBricksTeamASecret(null);
               const fresh = createInitialBricksState({
                 mode: 'solo',
-                teamMode: bricksMatch.teamMode,
-                aiDifficulty: bricksMatch.aiDifficulty,
-                wordLength: bricksMatch.wordLength,
-                wordRule: bricksMatch.wordRule,
-                hostName: playerName || 'Player 1',
-                guestName: bricksMatch.guestName,
+                teamMode: b.teamMode,
+                aiDifficulty: b.aiDifficulty,
+                wordLength: b.wordLength,
+                wordRule: b.wordRule,
+                hostName: playerName.trim() || 'You',
+                guestName: aiDifficulty === 'pro' ? 'Pro AI' : 'Casual AI',
               });
-              if (fresh.guestReady) {
-                setBricksTeamBSecret(createAISecretSetup(bricksMatch.wordLength));
-              }
               setBricksMatch(fresh);
               return;
             }
-            if (!isRoomHost) {
-              sendMessageRef.current({
+            if (isRoomHost) {
+              const nextReady = Array.from(
+                new Set([...(b.rematchReadyIds ?? []), 'host'])
+              );
+              const humans =
+                b.teamMode === '2v2' && b.teamPlayers
+                  ? b.teamPlayers.filter((p) => !p.isAI).map((p) => p.id)
+                  : ['host', ...Array.from(guestPeersRef.current.keys())];
+              if (humans.every((id) => nextReady.includes(id))) {
+                hostBricksSecretRef.current = null;
+                guestBricksSecretRef.current = null;
+                setLocalBricksSecret(null);
+                const fresh = createInitialBricksState({
+                  mode: 'online',
+                  teamMode: b.teamMode,
+                  teamSlots: cricketSlots,
+                  aiDifficulty: b.aiDifficulty,
+                  wordLength: b.wordLength,
+                  wordRule: b.wordRule,
+                  hostName: playerName.trim() || 'Host',
+                  guestName: opponentDisplayName || 'Opponent',
+                });
+                if (fresh.guestReady) {
+                  guestBricksSecretRef.current = createAISecretSetup(b.wordLength);
+                }
+                if (fresh.hostReady) {
+                  hostBricksSecretRef.current = createAISecretSetup(b.wordLength);
+                }
+                setBricksMatch(fresh);
+                peer.sendMessage({ type: 'BRICKS_REMATCH_START', state: fresh });
+              } else {
+                const updated: BricksMatchState = {
+                  ...b,
+                  rematchReadyIds: nextReady,
+                  hostRematchReady: true,
+                };
+                setBricksMatch(updated);
+                peer.sendMessage({ type: 'BRICKS_STATE_SYNC', state: updated });
+              }
+            } else {
+              peer.sendMessage({
                 type: 'BRICKS_REMATCH_READY',
                 side: localSide,
                 playerId: localPlayerId,
               });
-              return;
-            }
-            const readyIds = Array.from(
-              new Set([...(bricksMatch.rematchReadyIds ?? []), localPlayerId])
-            );
-            const humans =
-              bricksMatch.teamMode === '2v2' && bricksMatch.teamPlayers
-                ? bricksMatch.teamPlayers.filter((p) => !p.isAI).map((p) => p.id)
-                : ['host', ...Object.keys(peerNames).slice(0, 1)];
-            if (humans.every((id) => readyIds.includes(id))) {
-              setLocalBricksSecret(null);
-              setBricksTeamASecret(null);
-              setBricksTeamBSecret(null);
-              const fresh = createInitialBricksState({
-                mode: 'online',
-                teamMode: bricksMatch.teamMode,
-                teamSlots: cricketSlots,
-                aiDifficulty: bricksMatch.aiDifficulty,
-                wordLength: bricksMatch.wordLength,
-                wordRule: bricksMatch.wordRule,
-                hostName: playerName || 'Player 1',
-                guestName: firstOpponentName || 'Opponent',
-              });
-              if (fresh.guestReady) {
-                setBricksTeamBSecret(createAISecretSetup(bricksMatch.wordLength));
-              }
-              if (fresh.hostReady) {
-                setBricksTeamASecret(createAISecretSetup(bricksMatch.wordLength));
-              }
-              setBricksMatch(fresh);
-              sendMessageRef.current({ type: 'BRICKS_REMATCH_START', state: fresh });
-            } else {
-              const next = {
-                ...bricksMatch,
-                rematchReadyIds: readyIds,
-                hostRematchReady: true,
-              };
-              setBricksMatch(next);
-              sendMessageRef.current({ type: 'BRICKS_STATE_SYNC', state: next });
             }
           }}
-          onAskForTurn={handleAskForTurn}
+          onAskForTurn={
+            activeBricksTarget && !activeBricksTarget.isAI
+              ? () =>
+                  handleAskForTurn(
+                    'bricks',
+                    activeBricksTarget.id,
+                    activeBricksTarget.name,
+                    activeBricksTarget.team
+                  )
+              : undefined
+          }
           onPlayAITurn={() => handlePlayAITurn('bricks')}
           messages={messages}
           unreadCount={unreadCount}
           floatingBubble={floatingBubble}
           onSendChat={handleSendChat}
-          onOpenChatDrawer={() => {
-            setChatOpen(true);
-            setUnreadCount(0);
-          }}
+          onOpenChatDrawer={handleOpenChatDrawer}
         />
-      ) : ludoMatch && activeGame === 'ludo' ? (
+      );
+    }
+
+    // 5. LUDO
+    if (ludoMatch) {
+      const l = ludoMatch;
+      const activeSeat = l.seats[l.currentTurnIndex];
+
+      return (
         <LudoArena
-          match={ludoMatch}
+          match={l}
           localPlayerId={localPlayerId}
-          isAuthority={ludoMatch.mode === 'solo' || isRoomHost}
+          isAuthority={isRoomHost}
           askPending={askPending}
           connectionStatus={peer.status}
           muted={muted}
-          onToggleMute={() => setMuted((m) => !m)}
+          onToggleMute={handleToggleMute}
           onReconnect={peer.reconnect}
-          onExit={handleExitToLobby}
-          onSwitchGame={handleSwitchGame}
-          onRollDice={handleLudoRollDice}
-          onMoveToken={handleLudoMoveToken}
-          onAutoAdvanceTurn={handleLudoAutoAdvance}
+          onExit={handleLeaveToLobby}
+          onRollDice={() => {
+            if (l.mode === 'online' && !isRoomHost) {
+              peer.sendMessage({
+                type: 'LUDO_ROLL_REQUEST',
+                playerId: localPlayerId,
+              });
+              return;
+            }
+            const dice = Math.floor(Math.random() * 6) + 1;
+            soundEngine.playDiceRattle();
+            const next = applyLudoDiceRoll(l, dice);
+            setLudoMatch(next);
+            if (l.mode === 'online') {
+              peer.sendMessage({ type: 'LUDO_STATE_SYNC', state: next });
+            }
+          }}
+          onMoveToken={(tokenIndex: number) => {
+            if (l.mode === 'online' && !isRoomHost) {
+              peer.sendMessage({
+                type: 'LUDO_MOVE_REQUEST',
+                playerId: localPlayerId,
+                tokenIndex,
+              });
+              return;
+            }
+            const next = applyLudoTokenMove(l, tokenIndex);
+            if (next.lastEvent?.type === 'CAPTURE') soundEngine.playLudoCapture();
+            else if (next.lastEvent?.type === 'HOME') soundEngine.playLudoHome();
+            else if (next.lastEvent?.type === 'SAFE_STAR') soundEngine.playLudoSafeStar();
+            else soundEngine.playLudoHop();
+            setLudoMatch(next);
+            if (l.mode === 'online') {
+              peer.sendMessage({ type: 'LUDO_STATE_SYNC', state: next });
+            }
+          }}
+          onAutoAdvanceTurn={() => {
+            if (!isRoomHost && l.mode === 'online') return;
+            const next = advanceLudoNoMoveTurn(l);
+            setLudoMatch(next);
+            if (l.mode === 'online') {
+              peer.sendMessage({ type: 'LUDO_STATE_SYNC', state: next });
+            }
+          }}
           onRematch={() => {
-            if (ludoMatch.mode === 'solo') {
+            if (l.mode === 'solo') {
+              const myName = playerName.trim() || 'Player 1';
               setLudoMatch(
                 createInitialLudoState({
                   mode: 'solo',
-                  ludoMode: ludoMatch.ludoMode,
-                  hostName: playerName || 'Player 1',
-                  aiDifficulty: ludoMatch.aiDifficulty,
-                  playerCount: ludoMatch.playerCount,
-                  tokensPerPlayer: ludoMatch.tokensPerPlayer,
+                  ludoMode: l.ludoMode,
+                  hostName: myName,
+                  aiDifficulty: l.aiDifficulty,
+                  playerCount: l.playerCount,
+                  tokensPerPlayer: l.tokensPerPlayer,
                   roster: buildRoomRoster(
-                    [{ id: 'host', name: playerName || 'Player 1', isHost: true }],
-                    ludoMatch.playerCount
+                    [{ id: 'host', name: myName, isHost: true }],
+                    l.playerCount
                   ),
                 })
               );
               return;
             }
-            if (!isRoomHost) {
-              sendMessageRef.current({
+            if (isRoomHost) {
+              const nextReady = Array.from(new Set([...l.rematchReadyIds, 'host']));
+              const humans = l.seats.filter((s) => !s.isAI).map((s) => s.playerId);
+              if (humans.every((id) => nextReady.includes(id))) {
+                const fresh = createInitialLudoState({
+                  mode: 'online',
+                  ludoMode: l.ludoMode,
+                  teamSlots: cricketSlots,
+                  hostName: playerName.trim() || 'Host',
+                  aiDifficulty: l.aiDifficulty,
+                  playerCount: l.playerCount,
+                  tokensPerPlayer: l.tokensPerPlayer,
+                  roster: roomRoster,
+                });
+                setLudoMatch(fresh);
+                peer.sendMessage({ type: 'LUDO_STATE_SYNC', state: fresh });
+              } else {
+                const updated = { ...l, rematchReadyIds: nextReady };
+                setLudoMatch(updated);
+                peer.sendMessage({ type: 'LUDO_STATE_SYNC', state: updated });
+              }
+            } else {
+              peer.sendMessage({
                 type: 'LUDO_REMATCH_READY',
                 playerId: localPlayerId,
               });
-              return;
-            }
-            const readyIds = Array.from(
-              new Set([...ludoMatch.rematchReadyIds, localPlayerId])
-            );
-            const humans = ludoMatch.seats
-              .filter((s) => !s.isAI)
-              .map((s) => s.playerId);
-            if (humans.every((id) => readyIds.includes(id))) {
-              const fresh = createInitialLudoState({
-                mode: 'online',
-                ludoMode: ludoMatch.ludoMode,
-                teamSlots: cricketSlots,
-                hostName: playerName || 'Host',
-                aiDifficulty: ludoMatch.aiDifficulty,
-                playerCount: ludoMatch.playerCount,
-                tokensPerPlayer: ludoMatch.tokensPerPlayer,
-                roster: roomRoster,
-              });
-              setLudoMatch(fresh);
-              sendMessageRef.current({ type: 'LUDO_STATE_SYNC', state: fresh });
-            } else {
-              const next = { ...ludoMatch, rematchReadyIds: readyIds };
-              setLudoMatch(next);
-              sendMessageRef.current({ type: 'LUDO_STATE_SYNC', state: next });
             }
           }}
-          onAskForTurn={handleAskForTurn}
+          onAskForTurn={
+            l.ludoMode === '2v2' && activeSeat && !activeSeat.isAI && activeSeat.team
+              ? () =>
+                  handleAskForTurn(
+                    'ludo',
+                    activeSeat.playerId,
+                    activeSeat.name,
+                    activeSeat.team!
+                  )
+              : undefined
+          }
           onPlayAITurn={() => handlePlayAITurn('ludo')}
           messages={messages}
           unreadCount={unreadCount}
           floatingBubble={floatingBubble}
           onSendChat={handleSendChat}
-          onOpenChatDrawer={() => {
-            setChatOpen(true);
-            setUnreadCount(0);
-          }}
+          onOpenChatDrawer={handleOpenChatDrawer}
         />
-      ) : (
-        <LobbyScreen
-          activeGame={activeGame}
-          onSwitchGame={handleSwitchGame}
-          playerName={playerName}
-          onSaveName={handleSaveName}
-          muted={muted}
-          onToggleMute={() => setMuted((m) => !m)}
-          onlineMode={onlineMode}
-          setOnlineMode={setOnlineMode}
-          roomCode={peer.roomCode}
-          joinCodeInput={joinCodeInput}
-          setJoinCodeInput={setJoinCodeInput}
-          connectionStatus={peer.status}
-          joinStage={peer.joinStage}
-          connectionError={peer.error}
-          opponentName={firstOpponentName}
-          connectedPeersCount={peer.connectedPeersCount}
-          roomRoster={roomRoster}
+      );
+    }
+
+    // 6. WALL SNIPER 3D
+    if (sniper3dMatch) {
+      const s3d = sniper3dMatch;
+      const activeSoldier = s3d.soldiers[s3d.turnIndex];
+
+      return (
+        <WallSniper3DArena
+          match={s3d}
+          positionsOverrideRef={sniperPositionsOverrideRef}
           localPlayerId={localPlayerId}
-          cricketTeamMode={cricketTeamMode}
-          onChangeCricketTeamMode={(m) => {
-            setCricketTeamMode(m);
-            if (peer.role === 'host') {
-              settingsRef.current.cricketTeamMode = m;
-              broadcastSettingsUpdate();
-            }
-          }}
-          soccerTeamMode={soccerTeamMode}
-          onChangeSoccerTeamMode={(m) => {
-            setSoccerTeamMode(m);
-            if (peer.role === 'host') {
-              settingsRef.current.soccerTeamMode = m;
-              broadcastSettingsUpdate();
-            }
-          }}
-          dotsTeamMode={dotsTeamMode}
-          onChangeDotsTeamMode={(m) => {
-            setDotsTeamMode(m);
-            if (peer.role === 'host') {
-              settingsRef.current.dotsTeamMode = m;
-              broadcastSettingsUpdate();
-            }
-          }}
-          bricksTeamMode={bricksTeamMode}
-          onChangeBricksTeamMode={(m) => {
-            setBricksTeamMode(m);
-            if (peer.role === 'host') {
-              settingsRef.current.bricksTeamMode = m;
-              broadcastSettingsUpdate();
-            }
-          }}
-          ludoMode={ludoMode}
-          onChangeLudoMode={(m) => {
-            setLudoMode(m);
-            if (peer.role === 'host') {
-              settingsRef.current.ludoMode = m;
-              broadcastSettingsUpdate();
-            }
-          }}
-          sniper3dTeamMode={sniper3dTeamMode}
-          onChangeSniper3dTeamMode={(m) => {
-            setSniper3dTeamMode(m);
-            if (peer.role === 'host') {
-              settingsRef.current.sniper3dTeamMode = m;
-              broadcastSettingsUpdate();
-            }
-          }}
-          cricketSlots={cricketSlots}
-          onTapCricketSlot={handleTapCricketSlot}
-          pendingSwapRequest={pendingSwapRequest}
-          onRespondSwapRequest={handleRespondSwapRequest}
-          swapStatusBanner={swapStatusBanner}
-          matchFormat={matchFormat}
-          onChangeFormat={(f) => {
-            setMatchFormat(f);
-            if (peer.role === 'host') {
-              settingsRef.current.matchFormat = f;
-              broadcastSettingsUpdate();
-            }
-          }}
-          maxWickets={maxWickets}
-          onChangeWickets={(w) => {
-            setMaxWickets(w);
-            if (peer.role === 'host') {
-              settingsRef.current.maxWickets = w;
-              broadcastSettingsUpdate();
-            }
-          }}
-          maxOvers={maxOvers}
-          onChangeOvers={(o) => {
-            setMaxOvers(o);
-            if (peer.role === 'host') {
-              settingsRef.current.maxOvers = o;
-              broadcastSettingsUpdate();
-            }
-          }}
-          soccerTargetGoals={soccerTargetGoals}
-          onChangeSoccerGoals={(g) => {
-            setSoccerTargetGoals(g);
-            if (peer.role === 'host') {
-              settingsRef.current.soccerTargetGoals = g;
-              broadcastSettingsUpdate();
-            }
-          }}
-          dotsGridSize={dotsGridSize}
-          onChangeDotsGridSize={(g) => {
-            setDotsGridSize(g);
-            if (peer.role === 'host') {
-              settingsRef.current.dotsGridSize = g;
-              broadcastSettingsUpdate();
-            }
-          }}
-          bricksWordLength={bricksWordLength}
-          onChangeBricksWordLength={(len) => {
-            setBricksWordLength(len);
-            if (peer.role === 'host') {
-              settingsRef.current.bricksWordLength = len;
-              broadcastSettingsUpdate();
-            }
-          }}
-          bricksWordRule={bricksWordRule}
-          onChangeBricksWordRule={(rule) => {
-            setBricksWordRule(rule);
-            if (peer.role === 'host') {
-              settingsRef.current.bricksWordRule = rule;
-              broadcastSettingsUpdate();
-            }
-          }}
-          ludoPlayerCount={ludoPlayerCount}
-          onChangeLudoPlayerCount={(c) => {
-            setLudoPlayerCount(c);
-            if (peer.role === 'host') {
-              settingsRef.current.ludoPlayerCount = c;
-              broadcastSettingsUpdate();
-            }
-          }}
-          ludoTokensPerPlayer={ludoTokensPerPlayer}
-          onChangeLudoTokensPerPlayer={(c) => {
-            setLudoTokensPerPlayer(c);
-            if (peer.role === 'host') {
-              settingsRef.current.ludoTokensPerPlayer = c;
-              broadcastSettingsUpdate();
-            }
-          }}
-          onCreateRoom={() => {
-            setPeerNames({});
-            setCricketSlots(createDefaultCricketSlots(playerName || 'Host'));
-            setOnlineMode('create');
-            peer.createRoom();
-          }}
-          onJoinRoom={() => {
-            setPeerNames({});
-            peer.joinRoom(joinCodeInput);
-          }}
+          isRoomHost={isRoomHost}
+          askPending={askPending}
+          connectionStatus={peer.status}
+          muted={muted}
+          onToggleMute={handleToggleMute}
           onReconnect={peer.reconnect}
-          onLeaveRoom={() => {
-            peer.cleanupPeer();
-            setOnlineMode('none');
-            setPeerNames({});
-            setCricketSlots(createDefaultCricketSlots(playerName || 'Host'));
-          }}
-          onStartOnlineMatch={() => {
-            if (peer.role !== 'host') return;
-            clearAllGameTimers();
-            createMatchForGame(activeGame, 'online');
-
-            // Build & send synchronous initial state to guests
-            const s = settingsRef.current;
-            const hostLabel = playerNameRef.current || 'Player 1';
-            const firstGuest = Object.entries(peerNamesRef.current)[0];
-            const guestPeerId = firstGuest?.[0] ?? null;
-            const guestLabel = firstGuest?.[1] || 'Opponent';
-
-            let cState: MatchState | null = null;
-            let sState: SoccerMatchState | null = null;
-            let dState: DotsMatchState | null = null;
-            let bState: BricksMatchState | null = null;
-            let lState: LudoMatchState | null = null;
-            let snState: Sniper3DMatchState | null = null;
-
-            if (activeGame === 'cricket') {
-              cState = createInitialMatchState({
-                mode: 'online',
-                teamMode: s.cricketTeamMode,
-                cricketSlots: cricketSlotsRef.current,
-                format: s.matchFormat,
-                maxWickets: s.maxWickets,
-                maxOvers: s.maxOvers,
-                aiDifficulty: s.aiDifficulty,
-                hostName: hostLabel,
-                guestName: guestLabel,
-                phase: 'TOSS',
-              });
-              setCricketMatch(cState);
-            } else if (activeGame === 'soccer') {
-              sState = createInitialSoccerState({
-                mode: 'online',
-                teamMode: s.soccerTeamMode,
-                teamSlots: cricketSlotsRef.current,
-                aiDifficulty: s.aiDifficulty,
-                targetGoals: s.soccerTargetGoals,
-                hostName: hostLabel,
-                guestName: guestLabel,
-              });
-              setSoccerMatch(sState);
-            } else if (activeGame === 'dots') {
-              dState = createInitialDotsState({
-                mode: 'online',
-                teamMode: s.dotsTeamMode,
-                teamSlots: cricketSlotsRef.current,
-                aiDifficulty: s.aiDifficulty,
-                gridSize: s.dotsGridSize,
-                hostName: hostLabel,
-                guestName: guestLabel,
-              });
-              setDotsMatch(dState);
-            } else if (activeGame === 'bricks') {
-              bState = createInitialBricksState({
-                mode: 'online',
-                teamMode: s.bricksTeamMode,
-                teamSlots: cricketSlotsRef.current,
-                aiDifficulty: s.aiDifficulty,
-                wordLength: s.bricksWordLength,
-                wordRule: s.bricksWordRule,
-                hostName: hostLabel,
-                guestName: guestLabel,
-              });
-              if (bState.guestReady) setBricksTeamBSecret(createAISecretSetup(s.bricksWordLength));
-              if (bState.hostReady) setBricksTeamASecret(createAISecretSetup(s.bricksWordLength));
-              setBricksMatch(bState);
-            } else if (activeGame === 'ludo') {
-              lState = createInitialLudoState({
-                mode: 'online',
-                ludoMode: s.ludoMode,
-                teamSlots: cricketSlotsRef.current,
-                hostName: hostLabel,
-                aiDifficulty: s.aiDifficulty,
-                playerCount: s.ludoPlayerCount,
-                tokensPerPlayer: s.ludoTokensPerPlayer,
-                roster: roomRoster,
-              });
-              setLudoMatch(lState);
-            } else if (activeGame === 'sniper3d') {
-              snState = createInitialSniper3DState({
-                mode: 'online',
-                teamMode: s.sniper3dTeamMode,
-                teamSlots: cricketSlotsRef.current,
-                aiDifficulty: s.aiDifficulty,
-                hostName: hostLabel,
-                guestName: guestLabel,
-                guestPeerId,
-              });
-              const pMap: Record<string, { x: number; z: number; yaw: number }> = {};
-              snState.soldiers.forEach((sol) => {
-                pMap[sol.id] = { x: sol.x, z: sol.z, yaw: sol.yaw };
-              });
-              sniper3dPositionsRef.current = pMap;
-              setSniper3dMatch(snState);
+          onExit={handleLeaveToLobby}
+          onLocalMove={(unitId: Sniper3DUnitId, x: number, z: number, yaw: number) => {
+            sniperPositionsOverrideRef.current[unitId] = { x, z, yaw };
+            if (s3d.mode === 'online' && !isRoomHost) {
+              const now = performance.now();
+              if (now - lastSniperMoveSendAtRef.current >= 48) {
+                lastSniperMoveSendAtRef.current = now;
+                peer.sendMessage({
+                  type: 'SNIPER3D_MOVE',
+                  unitId,
+                  x,
+                  z,
+                  yaw,
+                  playerId: localPlayerId,
+                });
+              }
             }
-
-            sendMessageRef.current({
-              type: 'SWITCH_GAME',
-              game: activeGame,
-              cricketState: cState,
-              soccerState: sState,
-              dotsState: dState,
-              bricksState: bState,
-              ludoState: lState,
-              sniper3dState: snState,
-            });
           }}
-          aiDifficulty={aiDifficulty}
-          onChangeAiDifficulty={setAiDifficulty}
-          onStartSoloMatch={() => {
-            clearAllGameTimers();
-            createMatchForGame(activeGame, 'solo');
+          onRequestFire={(targetPoint: { x: number; y: number; z: number }) => {
+            if (!activeSoldier) return;
+            if (s3d.mode === 'online' && !isRoomHost) {
+              peer.sendMessage({
+                type: 'SNIPER3D_SHOT_REQUEST',
+                unitId: activeSoldier.id,
+                targetPoint,
+                playerId: localPlayerId,
+              });
+              return;
+            }
+            fireSniperShotOnHost(activeSoldier.id, targetPoint);
           }}
-          onMeasureLiveRoomPings={peer.measureLiveRoomPings}
+          onSkipReposition={() => {
+            if (s3d.phase !== 'REPOSITION') return;
+            if (s3d.mode === 'online' && !isRoomHost) {
+              peer.sendMessage({
+                type: 'SNIPER3D_SKIP_REPOSITION',
+                playerId: localPlayerId,
+              });
+              return;
+            }
+            const skipped = stepSniper3DAiReposition(s3d, 10);
+            setSniper3dMatch(skipped);
+            if (s3d.mode === 'online') {
+              peer.sendMessage({ type: 'SNIPER3D_STATE_SYNC', state: skipped });
+            }
+          }}
+          onAskForTurn={
+            activeSoldier && !activeSoldier.isAI
+              ? () =>
+                  handleAskForTurn(
+                    'sniper3d',
+                    activeSoldier.playerId,
+                    activeSoldier.label,
+                    activeSoldier.team
+                  )
+              : undefined
+          }
+          onPlayAITurn={() => handlePlayAITurn('sniper3d')}
+          onRematch={() => {
+            if (s3d.mode === 'solo') {
+              sniperPositionsOverrideRef.current = {};
+              const fresh = createInitialSniper3DState({
+                mode: 'solo',
+                teamMode: s3d.teamMode,
+                aiDifficulty: s3d.aiDifficulty,
+                hostName: playerName.trim() || 'You',
+                guestName: 'Ghost AI',
+              });
+              fresh.soldiers.forEach((s) => {
+                sniperPositionsOverrideRef.current[s.id] = {
+                  x: s.x,
+                  z: s.z,
+                  yaw: s.yaw,
+                };
+              });
+              setSniper3dMatch(fresh);
+              return;
+            }
+            if (isRoomHost) {
+              const nextReady = Array.from(
+                new Set([...s3d.rematchReadyIds, 'host'])
+              );
+              const humans = s3d.soldiers
+                .filter((s) => !s.isAI)
+                .map((s) => s.playerId);
+              if (humans.every((id) => nextReady.includes(id))) {
+                sniperPositionsOverrideRef.current = {};
+                const fresh = createInitialSniper3DState({
+                  mode: 'online',
+                  teamMode: s3d.teamMode,
+                  teamSlots: cricketSlots,
+                  aiDifficulty: s3d.aiDifficulty,
+                  hostName: playerName.trim() || 'Host',
+                  guestName: opponentDisplayName || 'Opponent',
+                  guestPeerId: Array.from(guestPeersRef.current.keys())[0] ?? null,
+                });
+                setSniper3dMatch(fresh);
+                peer.sendMessage({ type: 'SNIPER3D_STATE_SYNC', state: fresh });
+              } else {
+                const updated = { ...s3d, rematchReadyIds: nextReady };
+                setSniper3dMatch(updated);
+                peer.sendMessage({ type: 'SNIPER3D_STATE_SYNC', state: updated });
+              }
+            } else {
+              peer.sendMessage({
+                type: 'SNIPER3D_REMATCH_READY',
+                playerId: localPlayerId,
+              });
+            }
+          }}
+          messages={messages}
+          unreadCount={unreadCount}
+          floatingBubble={floatingBubble}
+          onOpenChatDrawer={handleOpenChatDrawer}
         />
-      )}
+      );
+    }
 
-      {/* Live Match Chat Drawer */}
+    // 7. MAIN 6-IN-1 HUB LOBBY
+    return (
+      <LobbyScreen
+        activeGame={activeGame}
+        onSwitchGame={handleSwitchGame}
+        playerName={playerName}
+        onSaveName={handleSaveName}
+        muted={muted}
+        onToggleMute={handleToggleMute}
+        onlineMode={onlineMode}
+        setOnlineMode={setOnlineMode}
+        roomCode={peer.roomCode}
+        joinCodeInput={joinCodeInput}
+        setJoinCodeInput={(v) => setJoinCodeInput(normalizeRoomCode(v))}
+        connectionStatus={peer.status}
+        joinStage={peer.joinStage}
+        connectionError={peer.error}
+        opponentName={opponentDisplayName}
+        connectedPeersCount={peer.connectedPeersCount}
+        roomRoster={roomRoster}
+        localPlayerId={localPlayerId}
+        cricketTeamMode={cricketTeamMode}
+        onChangeCricketTeamMode={(m) => {
+          setCricketTeamMode(m);
+          broadcastSettingsUpdate({ cricketTeamMode: m });
+        }}
+        soccerTeamMode={soccerTeamMode}
+        onChangeSoccerTeamMode={(m) => {
+          setSoccerTeamMode(m);
+          broadcastSettingsUpdate({ soccerTeamMode: m });
+        }}
+        dotsTeamMode={dotsTeamMode}
+        onChangeDotsTeamMode={(m) => {
+          setDotsTeamMode(m);
+          broadcastSettingsUpdate({ dotsTeamMode: m });
+        }}
+        bricksTeamMode={bricksTeamMode}
+        onChangeBricksTeamMode={(m) => {
+          setBricksTeamMode(m);
+          broadcastSettingsUpdate({ bricksTeamMode: m });
+        }}
+        ludoMode={ludoMode}
+        onChangeLudoMode={(m) => {
+          setLudoMode(m);
+          broadcastSettingsUpdate({ ludoMode: m });
+        }}
+        sniper3dTeamMode={sniper3dTeamMode}
+        onChangeSniper3dTeamMode={(m) => {
+          setSniper3dTeamMode(m);
+          broadcastSettingsUpdate({ sniper3dTeamMode: m });
+        }}
+        cricketSlots={cricketSlots}
+        onTapCricketSlot={handleTapCricketSlot}
+        pendingSwapRequest={pendingSwapRequest}
+        onRespondSwapRequest={handleRespondSwapRequest}
+        swapStatusBanner={swapStatusBanner}
+        matchFormat={matchFormat}
+        onChangeFormat={(f) => {
+          setMatchFormat(f);
+          broadcastSettingsUpdate({ format: f });
+        }}
+        maxWickets={maxWickets}
+        onChangeWickets={(w) => {
+          setMaxWickets(w);
+          broadcastSettingsUpdate({ maxWickets: w });
+        }}
+        maxOvers={maxOvers}
+        onChangeOvers={(o) => {
+          setMaxOvers(o);
+          broadcastSettingsUpdate({ maxOvers: o });
+        }}
+        soccerTargetGoals={soccerTargetGoals}
+        onChangeSoccerGoals={(g) => {
+          setSoccerTargetGoals(g);
+          broadcastSettingsUpdate({ soccerTargetGoals: g });
+        }}
+        dotsGridSize={dotsGridSize}
+        onChangeDotsGridSize={(g) => {
+          setDotsGridSize(g);
+          broadcastSettingsUpdate({ dotsGridSize: g });
+        }}
+        bricksWordLength={bricksWordLength}
+        onChangeBricksWordLength={(len) => {
+          setBricksWordLength(len);
+          broadcastSettingsUpdate({ bricksWordLength: len });
+        }}
+        bricksWordRule={bricksWordRule}
+        onChangeBricksWordRule={(rule) => {
+          setBricksWordRule(rule);
+          broadcastSettingsUpdate({ bricksWordRule: rule });
+        }}
+        ludoPlayerCount={ludoPlayerCount}
+        onChangeLudoPlayerCount={(c) => {
+          setLudoPlayerCount(c);
+          broadcastSettingsUpdate({ ludoPlayerCount: c });
+        }}
+        ludoTokensPerPlayer={ludoTokensPerPlayer}
+        onChangeLudoTokensPerPlayer={(c) => {
+          setLudoTokensPerPlayer(c);
+          broadcastSettingsUpdate({ ludoTokensPerPlayer: c });
+        }}
+        onCreateRoom={handleCreateRoom}
+        onJoinRoom={handleJoinRoom}
+        onReconnect={peer.reconnect}
+        onLeaveRoom={handleLeaveRoom}
+        onStartOnlineMatch={() => startMatchForActiveGame('online')}
+        aiDifficulty={aiDifficulty}
+        onChangeAiDifficulty={setAiDifficulty}
+        onStartSoloMatch={() => startMatchForActiveGame('solo')}
+        onMeasureLiveRoomPings={peer.measureLiveRoomPings}
+      />
+    );
+  };
+
+  return (
+    <>
+      {renderActiveGame()}
+      <TurnHandoverModal
+        request={pendingHandoverRequest}
+        onRespond={handleRespondHandover}
+      />
       <ChatDrawer
         open={chatOpen}
         onClose={() => setChatOpen(false)}
@@ -3786,12 +3533,6 @@ export function App() {
         localPlayerId={localPlayerId}
         activeGame={activeGame}
         onSendMessage={handleSendChat}
-      />
-
-      {/* Universal 2v2 Turn Handover Request Modal */}
-      <TurnHandoverModal
-        request={pendingHandoverRequest}
-        onRespond={handleRespondHandover}
       />
     </>
   );

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   ArrowLeft,
   RefreshCw,
@@ -8,15 +8,14 @@ import {
   WifiOff,
 } from 'lucide-react';
 import {
-  ActiveGame,
   CoinSide,
   ConnectionStatus,
   MatchState,
   PlayerSide,
 } from '../types/game';
 import { getCricketSideLabel, getLocalCricketSide } from '../utils/gameEngine';
-import { GameSwitcherBar } from './GameSwitcherBar';
 import { CoinSVG } from './HandIcon';
+import { LeaveLobbyModal } from './LeaveLobbyModal';
 
 interface TossScreenProps {
   match: MatchState;
@@ -27,7 +26,6 @@ interface TossScreenProps {
   onToggleMute: () => void;
   onReconnect: () => void;
   onExit: () => void;
-  onSwitchGame: (game: ActiveGame) => void;
   onGuestCall: (call: CoinSide) => void;
   onHostFlip: () => void;
   onWinnerChoose: (firstBatterSide: PlayerSide) => void;
@@ -42,11 +40,11 @@ export const TossScreen: React.FC<TossScreenProps> = ({
   onToggleMute,
   onReconnect,
   onExit,
-  onSwitchGame,
   onGuestCall,
   onHostFlip,
   onWinnerChoose,
 }) => {
+  const [showLeaveModal, setShowLeaveModal] = useState(false);
   const { toss } = match;
   const isOnline = match.mode === 'online';
   const is2v2 = match.teamMode === '2v2' && Boolean(match.teamPlayers);
@@ -121,14 +119,17 @@ export const TossScreen: React.FC<TossScreenProps> = ({
       <header className="relative z-10 h-14 px-2.5 sm:px-6 max-w-5xl w-full mx-auto flex items-center justify-between gap-2 border-b border-white/8 shrink-0">
         <button
           type="button"
-          onClick={onExit}
-          className="min-h-[40px] px-2 sm:px-3 rounded-xl text-slate-300 hover:text-white hover:bg-white/8 flex items-center gap-1 text-xs sm:text-sm font-medium cursor-pointer shrink-0"
+          onClick={() => setShowLeaveModal(true)}
+          className="min-h-[38px] px-2.5 sm:px-3 rounded-xl bg-slate-900/80 hover:bg-slate-800 border border-white/10 text-slate-200 hover:text-white flex items-center gap-1.5 text-xs sm:text-sm font-semibold cursor-pointer shrink-0"
         >
           <ArrowLeft className="w-4 h-4" />
-          <span className="hidden sm:inline">Leave</span>
+          <span>Leave to Lobby</span>
         </button>
 
-        <GameSwitcherBar activeGame="cricket" onSwitchGame={onSwitchGame} compact />
+        <div className="px-3 py-1 rounded-xl bg-slate-900/80 border border-cyan-400/35 text-xs sm:text-sm font-bold text-cyan-200 flex items-center gap-1.5 shrink-0">
+          <span aria-hidden="true">🏏</span>
+          <span className="hidden xs:inline sm:inline">Hand Cricket Pro</span>
+        </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
           {isOnline && (
@@ -306,6 +307,16 @@ export const TossScreen: React.FC<TossScreenProps> = ({
           )}
         </div>
       </main>
+
+      <LeaveLobbyModal
+        open={showLeaveModal}
+        gameTitle="Hand Cricket Pro"
+        onCancel={() => setShowLeaveModal(false)}
+        onConfirmLeave={() => {
+          setShowLeaveModal(false);
+          onExit();
+        }}
+      />
     </div>
   );
 };

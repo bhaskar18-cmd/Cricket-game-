@@ -14,7 +14,6 @@ import {
   WifiOff,
 } from 'lucide-react';
 import {
-  ActiveGame,
   ChatMessage,
   ConnectionStatus,
   DOTS_QUICK_REACTIONS,
@@ -28,7 +27,7 @@ import {
   getPlayerAtTurnSlot,
   hasHumanOnTeam,
 } from '../utils/teamUtils';
-import { GameSwitcherBar } from './GameSwitcherBar';
+import { LeaveLobbyModal } from './LeaveLobbyModal';
 import { TeamTurnBanner } from './TeamTurnBanner';
 
 interface DotsBoxesArenaProps {
@@ -42,7 +41,6 @@ interface DotsBoxesArenaProps {
   onToggleMute: () => void;
   onReconnect: () => void;
   onExit: () => void;
-  onSwitchGame: (game: ActiveGame) => void;
   onDrawLine: (orientation: DotsLineOrientation, index: number, side: PlayerSide) => void;
   onRematch: () => void;
   onAskForTurn?: () => void;
@@ -98,7 +96,6 @@ export const DotsBoxesArena: React.FC<DotsBoxesArenaProps> = ({
   onToggleMute,
   onReconnect,
   onExit,
-  onSwitchGame,
   onDrawLine,
   onRematch,
   onAskForTurn,
@@ -110,6 +107,7 @@ export const DotsBoxesArena: React.FC<DotsBoxesArenaProps> = ({
   onOpenChatDrawer,
 }) => {
   const [chatDraft, setChatDraft] = useState('');
+  const [showLeaveModal, setShowLeaveModal] = useState(false);
   const [boardPx, setBoardPx] = useState<number>(280);
   const [previewMove, setPreviewMove] = useState<PreviewMove | null>(null);
 
@@ -463,18 +461,21 @@ export const DotsBoxesArena: React.FC<DotsBoxesArenaProps> = ({
         <div className="absolute bottom-0 right-1/4 w-72 h-72 rounded-full bg-emerald-500/10 blur-[100px]" />
       </div>
 
-      {/* 1. Compact Header with 3-Game Switcher */}
+      {/* 1. Compact Header */}
       <header className="relative z-10 h-12 px-2 sm:px-6 max-w-6xl w-full mx-auto flex items-center justify-between gap-1.5 border-b border-white/8 shrink-0">
         <button
           type="button"
-          onClick={onExit}
-          className="min-h-[40px] px-2 sm:px-2.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/8 flex items-center gap-1 text-xs sm:text-sm font-medium cursor-pointer shrink-0"
+          onClick={() => setShowLeaveModal(true)}
+          className="min-h-[36px] px-2.5 rounded-lg bg-slate-900/80 hover:bg-slate-800 border border-white/10 text-slate-200 hover:text-white flex items-center gap-1.5 text-xs sm:text-sm font-semibold cursor-pointer shrink-0"
         >
           <ArrowLeft className="w-4 h-4" />
-          <span className="hidden sm:inline">Exit</span>
+          <span>Leave to Lobby</span>
         </button>
 
-        <GameSwitcherBar activeGame="dots" onSwitchGame={onSwitchGame} compact />
+        <div className="px-3 py-1 rounded-lg bg-slate-900/80 border border-sky-400/35 text-xs sm:text-sm font-bold text-sky-200 flex items-center gap-1.5 shrink-0">
+          <span aria-hidden="true">🟦</span>
+          <span>Dots &amp; Boxes</span>
+        </div>
 
         <div className="flex items-center gap-1 shrink-0">
           {isOnline && (
@@ -1103,34 +1104,28 @@ export const DotsBoxesArena: React.FC<DotsBoxesArenaProps> = ({
                 </span>
               </button>
 
-              <div className="grid grid-cols-3 gap-2">
-                <button
-                  type="button"
-                  onClick={() => onSwitchGame('cricket')}
-                  className="min-h-[46px] px-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/10 text-cyan-200 font-semibold text-xs cursor-pointer"
-                >
-                  🏏 Cricket
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onSwitchGame('soccer')}
-                  className="min-h-[46px] px-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/10 text-emerald-200 font-semibold text-xs cursor-pointer"
-                >
-                  ⚽ Soccer
-                </button>
-                <button
-                  type="button"
-                  onClick={onExit}
-                  className="min-h-[46px] px-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/10 text-slate-200 font-semibold text-xs flex items-center justify-center gap-1 cursor-pointer"
-                >
-                  <Home className="w-3.5 h-3.5" />
-                  <span>Lobby</span>
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={onExit}
+                className="min-h-[46px] w-full px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/10 text-slate-200 font-semibold text-xs sm:text-sm flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Home className="w-4 h-4" />
+                <span>Return to Lobby</span>
+              </button>
             </div>
           </div>
         </div>
       )}
+
+      <LeaveLobbyModal
+        open={showLeaveModal}
+        gameTitle="Dots & Boxes"
+        onCancel={() => setShowLeaveModal(false)}
+        onConfirmLeave={() => {
+          setShowLeaveModal(false);
+          onExit();
+        }}
+      />
     </div>
   );
 };

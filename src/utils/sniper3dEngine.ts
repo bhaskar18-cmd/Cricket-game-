@@ -88,9 +88,9 @@ export function createInitialSniper3DState(params: {
         hp: SNIPER3D_MAX_HP,
         maxHp: SNIPER3D_MAX_HP,
         x: -2.2,
-        z: 10.2,
+        z: 12.8,
         targetX: -2.2,
-        targetZ: 10.2,
+        targetZ: 12.8,
         yaw: Math.PI,
         shotsFired: 0,
         hits: 0,
@@ -108,9 +108,9 @@ export function createInitialSniper3DState(params: {
         hp: SNIPER3D_MAX_HP,
         maxHp: SNIPER3D_MAX_HP,
         x: 2.4,
-        z: -10.2,
+        z: -12.8,
         targetX: 2.4,
-        targetZ: -10.2,
+        targetZ: -12.8,
         yaw: 0,
         shotsFired: 0,
         hits: 0,
@@ -127,10 +127,10 @@ export function createInitialSniper3DState(params: {
     });
 
     const mapSpec: Array<{ id: Sniper3DUnitId; team: TeamId; slotIndex: 0 | 1; x: number; z: number; yaw: number }> = [
-      { id: 'A1', team: 'A', slotIndex: 0, x: -3.2, z: 10.2, yaw: Math.PI },
-      { id: 'B1', team: 'B', slotIndex: 0, x: 3.4, z: -10.2, yaw: 0 },
-      { id: 'A2', team: 'A', slotIndex: 1, x: 3.4, z: 10.2, yaw: Math.PI },
-      { id: 'B2', team: 'B', slotIndex: 1, x: -3.4, z: -10.2, yaw: 0 },
+      { id: 'A1', team: 'A', slotIndex: 0, x: -3.4, z: 12.8, yaw: Math.PI },
+      { id: 'B1', team: 'B', slotIndex: 0, x: 3.4, z: -12.8, yaw: 0 },
+      { id: 'A2', team: 'A', slotIndex: 1, x: 3.8, z: 13.0, yaw: Math.PI },
+      { id: 'B2', team: 'B', slotIndex: 1, x: -3.8, z: -13.0, yaw: 0 },
     ];
 
     soldiers = mapSpec.map((spec) => {
@@ -506,8 +506,8 @@ export function computeAuthoritativeSniperShot(
     const hit = intersectRayAABB(
       startPos,
       dir,
-      { x: enemy.x - 0.5, y: 0.05, z: enemy.z - 0.45 },
-      { x: enemy.x + 0.5, y: 1.72, z: enemy.z + 0.45 }
+      { x: enemy.x - 0.72, y: 0.05, z: enemy.z - 0.68 },
+      { x: enemy.x + 0.72, y: 1.9, z: enemy.z + 0.68 }
     );
     if (hit && (!closestSoldierHit || hit.t < closestSoldierHit.t)) {
       closestSoldierHit = { t: hit.t, point: hit.point, soldier: enemy };
@@ -518,9 +518,9 @@ export function computeAuthoritativeSniperShot(
   let hitBrickCol: number | null = null;
   let hitSoldier: Sniper3DSoldierState | null = null;
   let endPos: Vec3 = {
-    x: startPos.x + dir.x * 26,
-    y: startPos.y + dir.y * 26,
-    z: startPos.z + dir.z * 26,
+    x: startPos.x + dir.x * 34,
+    y: Math.max(0.05, startPos.y + dir.y * 34),
+    z: startPos.z + dir.z * 34,
   };
 
   if (closestBrickHit) {
@@ -529,15 +529,26 @@ export function computeAuthoritativeSniperShot(
     targetBricks[brickIndex(closestBrickHit.row, closestBrickHit.col)] = false;
     endPos = closestBrickHit.point;
 
-    if (closestSoldierHit) {
-      hitSoldier = closestSoldierHit.soldier;
-    } else {
-      const colX = getBrickCenterX(closestBrickHit.col);
-      hitSoldier =
-        livingEnemies.find(
-          (s) => Math.abs(s.x - colX) <= BRICK_WIDTH * 0.56
-        ) ?? null;
+    // Brick-piercing check: shatter brick AND hit enemy behind it within +-1.1 X tolerance
+    const colX = getBrickCenterX(closestBrickHit.col);
+    let bestEnemy: Sniper3DSoldierState | null = closestSoldierHit?.soldier ?? null;
+    if (!bestEnemy) {
+      let bestDx = Infinity;
+      for (const enemy of livingEnemies) {
+        const tEnemy = Math.abs(dir.z) > 0.001 ? (enemy.z - startPos.z) / dir.z : -1;
+        const rayX = tEnemy > 0 ? startPos.x + dir.x * tEnemy : closestBrickHit.point.x;
+        const minDx = Math.min(
+          Math.abs(enemy.x - colX),
+          Math.abs(enemy.x - closestBrickHit.point.x),
+          Math.abs(enemy.x - rayX)
+        );
+        if (minDx <= 1.1 && minDx < bestDx) {
+          bestDx = minDx;
+          bestEnemy = enemy;
+        }
+      }
     }
+    hitSoldier = bestEnemy;
   } else if (closestSoldierHit) {
     hitSoldier = closestSoldierHit.soldier;
     endPos = closestSoldierHit.point;

@@ -108,6 +108,10 @@ class WallSniper3DAudio {
     this.tone(680, 0.055, 'triangle', 0.08, 0, 880);
   }
 
+  public playZoomClick(zoomed: boolean): void {
+    this.tone(zoomed ? 940 : 620, 0.045, 'sine', 0.07, 0);
+  }
+
   public playPhaseTransition(): void {
     this.tone(520, 0.08, 'sine', 0.09, 0, 780);
     this.tone(780, 0.1, 'triangle', 0.08, 0.06, 980);
@@ -118,35 +122,38 @@ class WallSniper3DAudio {
   }
 
   public playGunshot(): void {
-    // Punchy sniper crack + supersonic whiz
-    this.tone(170, 0.16, 'sawtooth', 0.2, 0, 46);
-    this.noise(0.18, 0.26, 2200, 0);
+    // Punchy sniper crack + chest thump + supersonic whiz
+    this.tone(165, 0.16, 'triangle', 0.24, 0, 42);
+    this.noise(0.22, 0.3, 2200, 0);
     this.tone(1850, 0.11, 'sine', 0.07, 0.02, 420);
   }
 
   public playBrickShatter(): void {
-    // Crackle + low masonry thud
-    this.noise(0.24, 0.22, 1050, 0);
-    this.noise(0.16, 0.16, 2800, 0.03);
+    this.noise(0.28, 0.24, 1050, 0);
+    this.noise(0.18, 0.16, 2800, 0.03);
     this.tone(130, 0.16, 'triangle', 0.15, 0, 52);
   }
 
+  public playRicochet(): void {
+    this.tone(1900, 0.16, 'sine', 0.1, 0, 760);
+  }
+
   public playDirectHit(): void {
-    // Armor impact + tactical hit-marker confirm chirp
     this.tone(220, 0.2, 'sawtooth', 0.18, 0, 65);
     this.noise(0.2, 0.2, 900, 0);
-    this.tone(1320, 0.07, 'sine', 0.12, 0.03, 1560);
+    this.tone(980, 0.06, 'triangle', 0.14, 0.01, 1480);
   }
 
   public playElimination(): void {
     this.playBrickShatter();
-    this.tone(190, 0.28, 'sawtooth', 0.16, 0.02, 48);
+    this.tone(220, 0.34, 'sawtooth', 0.18, 0.02, 52);
     this.tone(880, 0.12, 'triangle', 0.13, 0.08, 520);
     this.tone(520, 0.26, 'triangle', 0.13, 0.18, 220);
   }
 
   public playPartnerTakeover(): void {
     this.tone(660, 0.07, 'sine', 0.1, 0, 990);
+    this.tone(880, 0.08, 'triangle', 0.09, 0.07);
   }
 
   public playVictory(): void {
