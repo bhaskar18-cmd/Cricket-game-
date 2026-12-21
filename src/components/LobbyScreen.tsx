@@ -1,16 +1,25 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Activity,
+  ArrowRight,
+  Blocks,
+  Bot,
   Check,
+  CircleDot,
   Copy,
+  Crosshair,
+  Dices,
   Edit3,
+  Gamepad2,
+  Globe,
+  Grid2x2,
+  Grid3x3,
+  Hand,
   HelpCircle,
   RefreshCw,
   Share2,
   ShieldCheck,
-  Sparkles,
   Swords,
-  Users,
   Volume2,
   VolumeX,
   Wifi,
@@ -51,8 +60,6 @@ import {
   hasDiagonalLines as hasBingoDiagonals,
 } from '../utils/bingoProEngine';
 import { buildRoomRoster, LUDO_COLOR_META } from '../utils/ludoEngine';
-import { GameSwitcherBar } from './GameSwitcherBar';
-import { HandIcon } from './HandIcon';
 import { NetworkDiagnosticsModal } from './NetworkDiagnosticsModal';
 
 interface LobbyScreenProps {
@@ -130,6 +137,100 @@ interface LobbyScreenProps {
   onMeasureLiveRoomPings: () => Promise<PeerPingResult[]>;
 }
 
+type LobbyTab = 'games' | 'online' | 'solo';
+
+interface GameMeta {
+  id: ActiveGame;
+  title: string;
+  subtitle: string;
+  borderAccent: string;
+  iconBg: string;
+  iconColor: string;
+  pillActive: string;
+  btnHover: string;
+  Icon: React.ComponentType<{ className?: string }>;
+}
+
+const ARCADE_GAMES: GameMeta[] = [
+  {
+    id: 'cricket',
+    title: 'Hand Cricket',
+    subtitle: '1v1 • 2v2 Classic Duel',
+    borderAccent: 'border-l-orange-500',
+    iconBg: 'bg-orange-500/15 border-orange-400/30',
+    iconColor: 'text-orange-400',
+    pillActive: 'bg-orange-500/20 border-orange-400/70 text-orange-100',
+    btnHover: 'hover:bg-orange-500/25 hover:border-orange-400/60 hover:text-orange-100',
+    Icon: Hand,
+  },
+  {
+    id: 'soccer',
+    title: 'Flick Soccer',
+    subtitle: '1v1 • 2v2 Penalty Flick',
+    borderAccent: 'border-l-cyan-400',
+    iconBg: 'bg-cyan-500/15 border-cyan-400/30',
+    iconColor: 'text-cyan-300',
+    pillActive: 'bg-cyan-500/20 border-cyan-400/70 text-cyan-100',
+    btnHover: 'hover:bg-cyan-500/25 hover:border-cyan-400/60 hover:text-cyan-100',
+    Icon: CircleDot,
+  },
+  {
+    id: 'dots',
+    title: 'Dots & Boxes',
+    subtitle: '1v1 • 2v2 Strategy Grid',
+    borderAccent: 'border-l-blue-500',
+    iconBg: 'bg-blue-500/15 border-blue-400/30',
+    iconColor: 'text-blue-400',
+    pillActive: 'bg-blue-500/20 border-blue-400/70 text-blue-100',
+    btnHover: 'hover:bg-blue-500/25 hover:border-blue-400/60 hover:text-blue-100',
+    Icon: Grid2x2,
+  },
+  {
+    id: 'bricks',
+    title: 'Word Bricks',
+    subtitle: '1v1 • 2v2 Word Puzzle',
+    borderAccent: 'border-l-amber-400',
+    iconBg: 'bg-amber-500/15 border-amber-400/30',
+    iconColor: 'text-amber-300',
+    pillActive: 'bg-amber-500/20 border-amber-400/70 text-amber-100',
+    btnHover: 'hover:bg-amber-500/25 hover:border-amber-400/60 hover:text-amber-100',
+    Icon: Blocks,
+  },
+  {
+    id: 'ludo',
+    title: 'Ludo',
+    subtitle: '2–4 Players Board Game',
+    borderAccent: 'border-l-rose-500',
+    iconBg: 'bg-rose-500/15 border-rose-400/30',
+    iconColor: 'text-rose-400',
+    pillActive: 'bg-rose-500/20 border-rose-400/70 text-rose-100',
+    btnHover: 'hover:bg-rose-500/25 hover:border-rose-400/60 hover:text-rose-100',
+    Icon: Dices,
+  },
+  {
+    id: 'sniper3d',
+    title: 'Wall Sniper 3D',
+    subtitle: '1v1 • 2v2 Tactical Aim',
+    borderAccent: 'border-l-purple-500',
+    iconBg: 'bg-purple-500/15 border-purple-400/30',
+    iconColor: 'text-purple-300',
+    pillActive: 'bg-purple-500/20 border-purple-400/70 text-purple-100',
+    btnHover: 'hover:bg-purple-500/25 hover:border-purple-400/60 hover:text-purple-100',
+    Icon: Crosshair,
+  },
+  {
+    id: 'bingo',
+    title: 'Bingo Pro',
+    subtitle: '2–4P • Custom Grid',
+    borderAccent: 'border-l-violet-400',
+    iconBg: 'bg-gradient-to-br from-cyan-500/20 to-violet-500/20 border-cyan-300/35',
+    iconColor: 'text-cyan-300',
+    pillActive: 'bg-gradient-to-r from-cyan-500/20 to-violet-500/20 border-cyan-300/75 text-white',
+    btnHover: 'hover:bg-cyan-500/20 hover:border-cyan-300/60 hover:text-white',
+    Icon: Grid3x3,
+  },
+];
+
 export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   activeGame,
   onSwitchGame,
@@ -202,12 +303,29 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   onStartSoloMatch,
   onMeasureLiveRoomPings,
 }) => {
-  const [editingName, setEditingName] = useState(!playerName.trim());
+  const [activeTab, setActiveTab] = useState<LobbyTab>(() =>
+    onlineMode !== 'none' ? 'online' : 'games'
+  );
+  const [launchSheetGame, setLaunchSheetGame] = useState<ActiveGame | null>(null);
+  const [showNameModal, setShowNameModal] = useState(!playerName.trim());
   const [nameDraft, setNameDraft] = useState(playerName);
   const [copied, setCopied] = useState(false);
   const [sharedFeedback, setSharedFeedback] = useState<string | null>(null);
   const [showRules, setShowRules] = useState(false);
   const [showDiagnostics, setShowDiagnostics] = useState(false);
+  const [liveAvgPingMs, setLiveAvgPingMs] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (onlineMode !== 'none') {
+      setActiveTab('online');
+    }
+  }, [onlineMode]);
+
+  const currentGameMeta =
+    ARCADE_GAMES.find((g) => g.id === activeGame) || ARCADE_GAMES[0];
+  const sheetGameMeta = launchSheetGame
+    ? ARCADE_GAMES.find((g) => g.id === launchSheetGame) || null
+    : null;
 
   const isCurrentGame2v2 =
     activeGame === 'cricket'
@@ -227,6 +345,103 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   const bingoTotalNums = getBingoTotalNumbers(bingoRows, bingoCols);
   const bingoTargetLines = getBingoTargetLines(bingoRows, bingoCols);
   const bingoHasDiags = hasBingoDiagonals(bingoRows, bingoCols);
+
+  const displayName = playerName.trim() || 'Player';
+  const initials = displayName.slice(0, 2).toUpperCase();
+
+  const handleMeasurePings = async (): Promise<PeerPingResult[]> => {
+    const results = await onMeasureLiveRoomPings();
+    const valid = results
+      .map((r) => r.rttMs)
+      .filter((ms): ms is number => typeof ms === 'number' && Number.isFinite(ms) && ms >= 0);
+    if (valid.length > 0) {
+      setLiveAvgPingMs(Math.round(valid.reduce((acc, v) => acc + v, 0) / valid.length));
+    }
+    return results;
+  };
+
+  const handleNameSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = nameDraft.trim().slice(0, 16) || 'Player 1';
+    setNameDraft(cleaned);
+    onSaveName(cleaned);
+    setShowNameModal(false);
+  };
+
+  const handleCopyCode = async () => {
+    if (!roomCode) return;
+    try {
+      await navigator.clipboard.writeText(roomCode);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // Clipboard fallback ignored
+    }
+  };
+
+  const handleShareChallenge = async () => {
+    if (!roomCode) return;
+    const url = new URL(window.location.href);
+    url.searchParams.set('room', roomCode);
+    const shareText = `${displayName} challenged you to ${currentGameMeta.title}! Join Room Code: ${roomCode}`;
+    const shareUrl = url.toString();
+
+    if (navigator.share) {
+      try {
+        await navigator.share({
+          title: `${currentGameMeta.title} Challenge`,
+          text: shareText,
+          url: shareUrl,
+        });
+        return;
+      } catch {
+        // User cancelled or share unsupported, fall through to clipboard
+      }
+    }
+
+    try {
+      await navigator.clipboard.writeText(`${shareText}\n${shareUrl}`);
+      setSharedFeedback('Invite copied to clipboard!');
+      window.setTimeout(() => setSharedFeedback(null), 2400);
+    } catch {
+      setSharedFeedback(`Room Code: ${roomCode}`);
+      window.setTimeout(() => setSharedFeedback(null), 2400);
+    }
+  };
+
+  const handleSelectGameCard = (gameId: ActiveGame) => {
+    onSwitchGame(gameId);
+    setLaunchSheetGame(gameId);
+  };
+
+  const handleQuickLaunchTab = (tab: 'online' | 'solo') => {
+    if (launchSheetGame) {
+      onSwitchGame(launchSheetGame);
+    }
+    setLaunchSheetGame(null);
+    setActiveTab(tab);
+  };
+
+  const wicketOptions: WicketOption[] =
+    matchFormat === 'limited' ? [1, 3, 5, 7] : [1, 3, 5];
+  const oversOptions: OversOption[] = [2, 5, 7];
+
+  const joinProgressLabel =
+    connectionStatus === 'connected'
+      ? joinStage === 'syncing'
+        ? '3/3 Syncing Room Roster...'
+        : `Connected to ${opponentName || 'Host'} — Waiting for Host to start...`
+      : connectionStatus === 'disconnected'
+        ? 'Disconnected'
+        : connectionStatus === 'reconnecting'
+          ? 'Reconnecting across network...'
+          : joinStage === 'signaling'
+            ? '1/3 Connecting to Signaling Cloud...'
+            : joinStage === 'ice'
+              ? '2/3 Linking via STUN/TURN...'
+              : joinStage === 'syncing'
+                ? '3/3 Syncing Room Roster...'
+                : 'Connecting to Host...';
 
   const renderBingoConfigControls = (variant: 'online' | 'solo') => (
     <div className="flex flex-col gap-3">
@@ -252,8 +467,8 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                   active
                     ? 'bg-cyan-500/20 border-cyan-400/75 text-white shadow-[0_0_16px_-6px_rgba(34,211,238,0.5)]'
                     : variant === 'online'
-                      ? 'bg-slate-900/90 border-white/10 text-slate-300 hover:border-white/25'
-                      : 'bg-slate-950/65 border-white/10 text-slate-300 hover:border-white/25'
+                      ? 'bg-black/30 border-white/10 text-slate-300 hover:border-white/25'
+                      : 'bg-black/35 border-white/10 text-slate-300 hover:border-white/25'
                 }`}
               >
                 <span>{preset.label}</span>
@@ -269,13 +484,13 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
       <div className="grid grid-cols-2 gap-2.5">
         <div>
           <p className="text-[11px] font-medium text-slate-400 mb-1">Rows (4–7)</p>
-          <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-slate-950/70 border border-white/10">
+          <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-black/35 border border-white/10">
             {BINGO_GRID_DIMS.map((d) => (
               <button
                 key={`br-${d}`}
                 type="button"
                 onClick={() => onChangeBingoRows(d)}
-                className={`min-h-[34px] rounded-lg font-mono text-xs font-bold cursor-pointer ${
+                className={`min-h-[36px] rounded-lg font-mono text-xs font-bold cursor-pointer transition-all ${
                   bingoRows === d
                     ? 'bg-cyan-500/25 border border-cyan-400/70 text-cyan-100'
                     : 'text-slate-400 hover:text-white border border-transparent'
@@ -288,13 +503,13 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
         </div>
         <div>
           <p className="text-[11px] font-medium text-slate-400 mb-1">Cols (4–7)</p>
-          <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-slate-950/70 border border-white/10">
+          <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-black/35 border border-white/10">
             {BINGO_GRID_DIMS.map((d) => (
               <button
                 key={`bc-${d}`}
                 type="button"
                 onClick={() => onChangeBingoCols(d)}
-                className={`min-h-[34px] rounded-lg font-mono text-xs font-bold cursor-pointer ${
+                className={`min-h-[36px] rounded-lg font-mono text-xs font-bold cursor-pointer transition-all ${
                   bingoCols === d
                     ? 'bg-purple-500/25 border border-purple-400/70 text-purple-100'
                     : 'text-slate-400 hover:text-white border border-transparent'
@@ -320,7 +535,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
               className={`min-h-[42px] px-2 rounded-xl border text-xs font-bold flex flex-col items-center justify-center cursor-pointer transition-all ${
                 bingoPlayerCount === cnt
                   ? 'bg-purple-500/22 border-purple-400/75 text-white'
-                  : 'bg-slate-950/60 border-white/10 text-slate-300 hover:border-white/25'
+                  : 'bg-black/30 border-white/10 text-slate-300 hover:border-white/25'
               }`}
             >
               <span className="font-mono">{cnt}P</span>
@@ -332,14 +547,14 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
         </div>
       </div>
 
-      <div className="flex items-center justify-between gap-2 rounded-xl bg-slate-950/60 border border-white/10 px-3 py-2">
+      <div className="flex items-center justify-between gap-2 rounded-xl bg-black/30 border border-white/10 px-3 py-2">
         <span className="text-[11px] text-slate-300">
           {bingoHasDiags ? 'Rows · Cols · Diags' : 'Rows · Cols only'}
         </span>
         <button
           type="button"
           onClick={() => onChangeBingoTimerEnabled(!bingoTimerEnabled)}
-          className={`px-2.5 py-1 rounded-lg border font-mono text-[11px] font-bold cursor-pointer ${
+          className={`px-2.5 py-1 rounded-lg border font-mono text-[11px] font-bold cursor-pointer transition-all ${
             bingoTimerEnabled
               ? 'bg-cyan-500/20 border-cyan-400/60 text-cyan-200'
               : 'bg-white/5 border-white/10 text-slate-400'
@@ -351,41 +566,20 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
     </div>
   );
 
-  const joinProgressLabel =
-    connectionStatus === 'connected'
-      ? joinStage === 'syncing'
-        ? '3/3 Syncing Room Roster...'
-        : `Connected to ${opponentName || 'Host'} — Waiting for Host to start...`
-      : connectionStatus === 'disconnected'
-        ? 'Disconnected'
-        : connectionStatus === 'reconnecting'
-          ? 'Reconnecting across network...'
-          : joinStage === 'signaling'
-            ? '1/3 Connecting to Signaling Cloud...'
-            : joinStage === 'ice'
-              ? '2/3 Linking via STUN/TURN...'
-              : joinStage === 'syncing'
-                ? '3/3 Syncing Room Roster...'
-                : 'Connecting to Host...';
-
   const renderTeamModeSelector = (
     value: GameTeamMode,
     onChange: (mode: GameTeamMode) => void,
     variant: 'online' | 'solo'
   ) => (
     <div>
-      <p className="text-xs font-medium text-slate-400 mb-2">Team Mode</p>
-      <div
-        className={`grid grid-cols-2 gap-2 p-1 rounded-xl border border-white/10 ${
-          variant === 'online' ? 'bg-slate-900/90' : 'bg-slate-950/70'
-        }`}
-      >
+      <p className="text-xs font-medium text-slate-400 mb-1.5">Team Mode</p>
+      <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-black/35 border border-white/10">
         <button
           type="button"
           onClick={() => onChange('1v1')}
           className={`min-h-[42px] px-2 rounded-lg text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
             value === '1v1'
-              ? 'bg-cyan-500/20 border border-cyan-400/50 text-cyan-200'
+              ? 'bg-cyan-500/20 border border-cyan-400/55 text-cyan-100'
               : 'text-slate-400 hover:text-white border border-transparent'
           }`}
         >
@@ -396,7 +590,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
           onClick={() => onChange('2v2')}
           className={`min-h-[42px] px-2 rounded-lg text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
             value === '2v2'
-              ? 'bg-emerald-500/20 border border-emerald-400/50 text-emerald-200'
+              ? 'bg-emerald-500/20 border border-emerald-400/55 text-emerald-100'
               : 'text-slate-400 hover:text-white border border-transparent'
           }`}
         >
@@ -405,7 +599,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
       </div>
       {variant === 'solo' && value === '2v2' && (
         <p className="text-[11px] text-cyan-300 mt-1.5 px-1">
-          {playerName || 'You'} + AI Partner vs. AI Bot 1 + AI Bot 2
+          {displayName} + AI Partner vs. AI Bot 1 + AI Bot 2
         </p>
       )}
     </div>
@@ -417,20 +611,20 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
     const aiCount = Math.max(0, 4 - humanCount);
 
     return (
-      <div className="rounded-xl bg-slate-900/75 border border-white/10 p-3 flex flex-col gap-2.5">
-        <div className="flex items-center justify-between gap-2">
+      <div className="rounded-xl bg-black/30 border border-white/10 p-3 flex flex-col gap-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
           <p className="text-xs font-semibold text-cyan-200">
-            2v2 Team Lineup ({humanCount} {humanCount === 1 ? 'Human' : 'Humans'} · {aiCount} AI{' '}
+            2v2 Lineup ({humanCount} {humanCount === 1 ? 'Human' : 'Humans'} · {aiCount} AI{' '}
             {aiCount === 1 ? 'Bot' : 'Bots'})
           </p>
           {interactive && (
             <span className="text-[10px] text-slate-400">
-              Tap empty slot to move · Tap player to swap
+              Tap empty to move · Tap player to swap
             </span>
           )}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
           {teams.map((team) => {
             const teamSlots = cricketSlots
               .filter((s) => s.team === team)
@@ -483,8 +677,8 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                         isMe
                           ? 'bg-cyan-500/20 border-cyan-400/60 text-white cursor-default'
                           : isOccupied
-                            ? 'bg-slate-950/75 hover:bg-slate-900 border-white/15 hover:border-amber-400/50 text-slate-100 cursor-pointer'
-                            : 'bg-slate-950/40 hover:bg-slate-900/80 border-dashed border-white/20 hover:border-cyan-400/50 text-slate-400 cursor-pointer'
+                            ? 'bg-black/40 hover:bg-black/60 border-white/15 hover:border-amber-400/50 text-slate-100 cursor-pointer'
+                            : 'bg-black/20 hover:bg-black/40 border-dashed border-white/20 hover:border-cyan-400/50 text-slate-400 cursor-pointer'
                       } disabled:opacity-90`}
                     >
                       <span className="text-xs font-semibold truncate">
@@ -519,812 +713,290 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
     );
   };
 
-  const handleNameSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleaned = nameDraft.trim().slice(0, 16) || 'Player 1';
-    setNameDraft(cleaned);
-    onSaveName(cleaned);
-    setEditingName(false);
-  };
-
-  const handleCopyCode = async () => {
-    if (!roomCode) return;
-    try {
-      await navigator.clipboard.writeText(roomCode);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 2000);
-    } catch {
-      // Clipboard fallback ignored
-    }
-  };
-
-  const handleShareChallenge = async () => {
-    if (!roomCode) return;
-    const url = new URL(window.location.href);
-    url.searchParams.set('room', roomCode);
-    const shareText = `${playerName || 'A friend'} challenged you to Hand Cricket Pro! Join Room Code: ${roomCode}`;
-    const shareUrl = url.toString();
-
-    if (navigator.share) {
-      try {
-        await navigator.share({
-          title: 'Hand Cricket Pro Challenge',
-          text: shareText,
-          url: shareUrl,
-        });
-        return;
-      } catch {
-        // User cancelled or share unsupported, fall through to clipboard
-      }
-    }
-
-    try {
-      await navigator.clipboard.writeText(`${shareText}\n${shareUrl}`);
-      setSharedFeedback('Invite copied to clipboard!');
-      window.setTimeout(() => setSharedFeedback(null), 2400);
-    } catch {
-      setSharedFeedback(`Room Code: ${roomCode}`);
-      window.setTimeout(() => setSharedFeedback(null), 2400);
-    }
-  };
-
-  const wicketOptions: WicketOption[] =
-    matchFormat === 'limited' ? [1, 3, 5, 7] : [1, 3, 5];
-  const oversOptions: OversOption[] = [2, 5, 7];
-
-  return (
-    <div className="min-h-[100dvh] w-full bg-[#070B14] text-slate-100 flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] overflow-y-auto">
-      {/* Subtle Stadium Ambient Glows */}
-      <div className="pointer-events-none fixed inset-0 overflow-hidden">
-        <div className="absolute -top-32 left-1/4 w-96 h-96 rounded-full bg-cyan-500/10 blur-[120px]" />
-        <div className="absolute -bottom-32 right-1/4 w-96 h-96 rounded-full bg-emerald-500/10 blur-[120px]" />
+  const renderGameQuickSelector = (disabled = false) => (
+    <div className="flex flex-col gap-2">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+          Selected Game
+        </span>
+        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/5 border border-white/10 text-xs font-semibold text-white">
+          <currentGameMeta.Icon className={`w-3.5 h-3.5 ${currentGameMeta.iconColor}`} />
+          <span>{currentGameMeta.title}</span>
+        </span>
       </div>
-
-      {/* Top Header with Official Logo and Always-Accessible Game Switcher */}
-      <header className="relative z-10 w-full max-w-5xl mx-auto px-3 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-2.5 border-b border-white/8">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-[#07090e] border border-cyan-400/35 overflow-hidden shrink-0 shadow-[0_0_16px_rgba(34,211,238,0.28)]">
-            <img
-              src="/logo.png"
-              alt="Arcade Hub Logo"
-              className="w-full h-full object-cover"
-              draggable={false}
-            />
-          </div>
-          <h1 className="font-display text-base sm:text-xl font-extrabold tracking-tight text-white whitespace-nowrap">
-            Hand Cricket Pro
-          </h1>
-        </div>
-
-        <div className="order-3 sm:order-2 w-full sm:w-auto flex justify-center">
-          <GameSwitcherBar activeGame={activeGame} onSwitchGame={onSwitchGame} compact />
-        </div>
-
-        <div className="order-2 sm:order-3 flex items-center gap-1.5 sm:gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => setShowDiagnostics(true)}
-            className="min-h-[40px] px-2 sm:px-3 rounded-xl bg-slate-900/70 border border-cyan-500/30 hover:border-cyan-400/60 text-cyan-200 text-xs sm:text-sm font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <Activity className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-cyan-400" />
-            <span>Ping / Test</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowRules(true)}
-            className="min-h-[40px] px-2 sm:px-3 rounded-xl bg-slate-900/70 border border-white/10 hover:border-cyan-400/40 text-slate-200 text-xs sm:text-sm font-medium flex items-center gap-1 sm:gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <HelpCircle className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-cyan-400" />
-            <span>Rules</span>
-          </button>
-          <button
-            type="button"
-            onClick={onToggleMute}
-            aria-label={muted ? 'Unmute sounds' : 'Mute sounds'}
-            className="min-h-[40px] min-w-[38px] sm:min-w-[40px] rounded-xl bg-slate-900/70 border border-white/10 hover:border-cyan-400/40 text-slate-200 flex items-center justify-center transition-colors cursor-pointer"
-          >
-            {muted ? <VolumeX className="w-4 h-4 text-slate-400" /> : <Volume2 className="w-4 h-4 text-emerald-400" />}
-          </button>
-        </div>
-      </header>
-
-      {/* Main Content */}
-      <main className="relative z-10 flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 py-5 sm:py-8 flex flex-col gap-5">
-        {/* Player Profile Setup Card */}
-        <section className="rounded-2xl bg-slate-900/65 backdrop-blur-xl border border-white/10 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-center gap-3.5 min-w-0">
-            <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-cyan-500/20 to-slate-800 border border-cyan-400/30 flex items-center justify-center font-display text-lg font-bold text-cyan-300 shrink-0">
-              {(playerName || 'P').slice(0, 2).toUpperCase()}
-            </div>
-            <div className="min-w-0 flex-1">
-              <p className="text-xs font-medium text-slate-400">Your Player Name</p>
-              {editingName ? (
-                <form onSubmit={handleNameSubmit} className="mt-1 flex items-center gap-2">
-                  <input
-                    type="text"
-                    value={nameDraft}
-                    onChange={(e) => setNameDraft(e.target.value)}
-                    placeholder="Enter your name"
-                    maxLength={16}
-                    autoFocus
-                    className="h-11 px-3 rounded-xl bg-slate-950/90 border border-cyan-500/50 text-sm font-medium text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-cyan-400/40 w-44 sm:w-56"
-                  />
-                  <button
-                    type="submit"
-                    className="min-h-[44px] px-4 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-sm transition-colors cursor-pointer shrink-0"
-                  >
-                    Save
-                  </button>
-                </form>
-              ) : (
-                <div className="flex items-center gap-2.5 mt-0.5">
-                  <p className="font-display text-lg font-bold text-white truncate">
-                    {playerName || 'Player 1'}
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setNameDraft(playerName);
-                      setEditingName(true);
-                    }}
-                    className="min-h-[36px] px-2.5 rounded-lg bg-white/5 hover:bg-white/10 text-xs font-medium text-cyan-300 flex items-center gap-1 transition-colors cursor-pointer shrink-0"
-                  >
-                    <Edit3 className="w-3.5 h-3.5" />
-                    <span>Edit</span>
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
-
-          <div className="flex items-center gap-3 text-xs text-slate-400">
-            <span>Zero-Backend WebRTC</span>
-            <span aria-hidden="true">·</span>
-            <span>0–6 Classic Rules</span>
-          </div>
-        </section>
-
-        {/* 7-Game Arcade Hub Selector Grid (with dark glassmorphism Bingo Pro card) */}
-        <section
-          aria-label="Arcade Games"
-          className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5"
+      {!disabled && (
+        <div
+          className="flex gap-1.5 overflow-x-auto pb-1 -mx-1 px-1"
+          style={{ scrollbarWidth: 'none' }}
         >
-          {(
-            [
-              { id: 'cricket', icon: '🏏', title: 'Hand Cricket', badge: '1v1 / 2v2', accent: 'cyan' },
-              { id: 'soccer', icon: '⚽', title: 'Flick Soccer', badge: '1v1 / 2v2', accent: 'emerald' },
-              { id: 'dots', icon: '🟦', title: 'Dots & Boxes', badge: '1v1 / 2v2', accent: 'sky' },
-              { id: 'bricks', icon: '🧱', title: 'Word Bricks', badge: '1v1 / 2v2', accent: 'amber' },
-              { id: 'ludo', icon: '🎲', title: 'Ludo', badge: '2–4P', accent: 'rose' },
-              { id: 'sniper3d', icon: '🎯', title: 'Wall Sniper 3D', badge: '1v1 / 2v2', accent: 'purple' },
-              { id: 'bingo', icon: '🔢', title: 'Bingo Pro', badge: '2–4P • Custom Grid', accent: 'bingo' },
-            ] as const
-          ).map((g) => {
+          {ARCADE_GAMES.map((g) => {
             const selected = activeGame === g.id;
-            const isBingo = g.id === 'bingo';
             return (
               <button
                 key={g.id}
                 type="button"
                 onClick={() => onSwitchGame(g.id)}
-                className={`rounded-2xl p-2.5 text-left border backdrop-blur-xl transition-all cursor-pointer flex flex-col gap-1 min-w-0 ${
+                className={`shrink-0 min-h-[34px] px-3 rounded-full border text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
                   selected
-                    ? isBingo
-                      ? 'bg-gradient-to-br from-cyan-500/22 via-slate-900/75 to-purple-500/22 border-cyan-300/80 shadow-[0_0_24px_-6px_rgba(34,211,238,0.5)]'
-                      : 'bg-slate-800/80 border-cyan-400/70 shadow-[0_0_20px_-8px_rgba(34,211,238,0.45)]'
-                    : isBingo
-                      ? 'bg-gradient-to-br from-slate-900/75 to-purple-950/45 border-cyan-400/30 hover:border-cyan-300/70'
-                      : 'bg-slate-900/55 border-white/10 hover:border-white/25'
+                    ? g.pillActive
+                    : 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/10 hover:text-white'
                 }`}
               >
-                <div className="flex items-center justify-between gap-1">
-                  <span className="text-lg" aria-hidden="true">{g.icon}</span>
-                  {selected && (
-                    <span className="w-2 h-2 rounded-full bg-cyan-400 shadow-[0_0_8px_#22d3ee]" />
-                  )}
-                </div>
-                <span className="text-xs font-extrabold text-white truncate">
-                  {g.title}
-                </span>
-                <span
-                  className={`text-[10px] font-semibold truncate ${
-                    isBingo ? 'text-cyan-200' : 'text-slate-400'
-                  }`}
-                >
-                  {g.badge}
-                </span>
+                <g.Icon className={`w-3.5 h-3.5 ${selected ? '' : g.iconColor}`} />
+                <span>{g.title}</span>
               </button>
             );
           })}
-        </section>
+        </div>
+      )}
+    </div>
+  );
 
-        {/* Two-Column Mode Grid on Desktop, Clean Stack on Mobile */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
-          {/* Card 1: Play Online 1v1 (PeerJS) */}
-          <section className="lg:col-span-7 rounded-2xl bg-slate-900/65 backdrop-blur-xl border border-cyan-500/25 shadow-[0_0_35px_rgba(6,182,212,0.07)] p-5 sm:p-6 flex flex-col justify-between gap-5">
-            <div className="flex flex-col gap-4">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <div className="flex items-center gap-2 text-cyan-300 text-xs font-semibold tracking-wide">
-                    <Users className="w-4 h-4" />
-                    <span>
-                      {activeGame === 'bingo'
-                        ? 'Online 2–4P Bingo Pro · Strict Privacy'
-                        : activeGame === 'ludo'
-                          ? ludoMode === '2v2'
-                            ? 'Online 2v2 Team Ludo & Chat'
-                            : 'Online 2–4P Ludo & Group Chat'
-                          : isCurrentGame2v2
-                            ? 'Online 2v2 Teams & Group Chat'
-                            : 'Online 1v1 Multiplayer'}
+  return (
+    <div className="relative h-[100dvh] w-full bg-gradient-to-b from-[#0b0f19] via-[#07090e] to-[#0a0c14] text-slate-100 flex flex-col overflow-hidden pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
+      {/* Subtle Ambient Radial Cyan & Purple Glows */}
+      <div className="pointer-events-none fixed inset-0 overflow-hidden" aria-hidden="true">
+        <div className="absolute -top-28 -left-20 w-80 h-80 sm:w-[440px] sm:h-[440px] rounded-full bg-cyan-500/12 blur-[110px]" />
+        <div className="absolute top-1/3 -right-24 w-72 h-72 sm:w-[420px] sm:h-[420px] rounded-full bg-purple-600/12 blur-[120px]" />
+        <div className="absolute -bottom-24 left-1/3 w-72 h-72 rounded-full bg-cyan-500/8 blur-[110px]" />
+      </div>
+
+      {/* 1. Compact Single-Row Top Header Bar */}
+      <header className="relative z-20 shrink-0 w-full max-w-3xl mx-auto px-3 sm:px-5 pt-2.5 pb-2">
+        <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 rounded-2xl bg-white/5 backdrop-blur-md border border-white/10 px-2.5 sm:px-3.5 py-2">
+          {/* Left: Avatar Initials + Name + Compact Edit Pill */}
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-8 h-8 rounded-full bg-gradient-to-br from-cyan-500/30 to-purple-500/30 border border-cyan-400/40 flex items-center justify-center font-display text-[11px] font-extrabold text-cyan-100 shrink-0">
+              {initials}
+            </div>
+            <div className="flex flex-col sm:flex-row sm:items-center gap-0.5 sm:gap-1.5 min-w-0">
+              <span className="text-xs font-bold text-white truncate max-w-[72px] sm:max-w-[110px] leading-tight">
+                {displayName}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setNameDraft(playerName);
+                  setShowNameModal(true);
+                }}
+                className="inline-flex items-center gap-1 self-start sm:self-auto px-2 py-0.5 rounded-full bg-white/10 hover:bg-white/15 border border-white/15 text-[10px] font-semibold text-cyan-200 transition-all cursor-pointer whitespace-nowrap leading-tight"
+              >
+                <Edit3 className="w-2.5 h-2.5" />
+                <span>Edit</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Center: Compact Official Logo + ARCADE HUB */}
+          <div className="flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 shrink-0">
+            <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-[#07090e] border border-cyan-400/40 overflow-hidden shadow-[0_0_14px_rgba(34,211,238,0.32)]">
+              <img
+                src="/logo.png"
+                alt="Arcade Hub Logo"
+                className="w-full h-full object-cover"
+                draggable={false}
+              />
+            </div>
+            <span className="font-display text-[9px] sm:text-xs font-black tracking-[0.14em] text-white whitespace-nowrap leading-none">
+              ARCADE HUB
+            </span>
+          </div>
+
+          {/* Right: Compact Ping Pill + Audio Mute Toggle */}
+          <div className="flex items-center justify-end gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowDiagnostics(true)}
+              className="min-h-[34px] px-2 sm:px-2.5 rounded-xl bg-white/5 hover:bg-cyan-500/15 border border-cyan-400/25 hover:border-cyan-400/50 text-cyan-200 flex items-center gap-1 transition-all cursor-pointer whitespace-nowrap"
+              aria-label="Open network ping diagnostics"
+            >
+              <Activity className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+              <span className="flex flex-col items-start sm:flex-row sm:items-center sm:gap-1 leading-none">
+                <span className="text-[9px] sm:text-[11px] font-medium text-slate-300">
+                  Ping{liveAvgPingMs !== null ? ':' : ''}
+                </span>
+                <span className="font-mono text-[10px] sm:text-[11px] font-bold text-cyan-200 tabular-nums">
+                  {liveAvgPingMs !== null ? `${liveAvgPingMs}ms` : 'Test'}
+                </span>
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={onToggleMute}
+              aria-label={muted ? 'Audio Off — Tap to turn on' : 'Audio On — Tap to mute'}
+              className={`min-h-[34px] min-w-[34px] sm:px-2.5 rounded-xl border flex items-center justify-center gap-1 transition-all cursor-pointer whitespace-nowrap ${
+                muted
+                  ? 'bg-white/5 border-white/10 text-slate-400 hover:text-white'
+                  : 'bg-emerald-500/12 border-emerald-400/30 text-emerald-300 hover:bg-emerald-500/20'
+              }`}
+            >
+              {muted ? (
+                <VolumeX className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <Volume2 className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span className="hidden sm:inline text-[11px] font-semibold">
+                {muted ? 'Audio Off' : 'Audio On'}
+              </span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* 2. 3-Segment Top Pill Tab Bar */}
+      <nav
+        aria-label="Lobby Views"
+        className="relative z-20 shrink-0 w-full max-w-3xl mx-auto px-3 sm:px-5 pb-3"
+      >
+        <div className="grid grid-cols-3 gap-1 rounded-full bg-white/5 backdrop-blur-md p-1 border border-white/10">
+          {(
+            [
+              { id: 'games', label: 'Games', Icon: Gamepad2 },
+              { id: 'online', label: 'Online Room', Icon: Globe },
+              { id: 'solo', label: 'Solo AI', Icon: Bot },
+            ] as const
+          ).map((tab) => {
+            const isActive = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                className={`min-h-[40px] rounded-full text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap px-2 ${
+                  isActive
+                    ? 'bg-gradient-to-r from-cyan-500/25 via-slate-900/70 to-purple-500/25 border border-cyan-400/60 text-white shadow-[0_0_18px_-4px_rgba(34,211,238,0.48)]'
+                    : 'border border-transparent text-slate-400 hover:text-slate-100 hover:bg-white/5'
+                }`}
+              >
+                <tab.Icon className={`w-3.5 h-3.5 shrink-0 ${isActive ? 'text-cyan-300' : ''}`} />
+                <span>{tab.label}</span>
+                {tab.id === 'online' && onlineMode !== 'none' && (
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
+      {/* 3. Scrollable Tab Content */}
+      <main className="relative z-10 flex-1 min-h-0 overflow-y-auto w-full max-w-3xl mx-auto px-3 sm:px-5 pb-4">
+        {/* TAB 1: GAMES (Horizontal Glass List Rows) */}
+        {activeTab === 'games' && (
+          <section aria-label="Arcade Games List" className="flex flex-col gap-2.5">
+            {ARCADE_GAMES.map((game) => {
+              const isSelected = activeGame === game.id;
+              return (
+                <div
+                  key={game.id}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => handleSelectGameCard(game.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      handleSelectGameCard(game.id);
+                    }
+                  }}
+                  className={`group w-full rounded-2xl bg-white/5 hover:bg-white/[0.08] backdrop-blur-md border border-white/10 ${game.borderAccent} border-l-4 px-3.5 py-3 flex items-center gap-3.5 transition-all active:scale-[0.99] cursor-pointer ${
+                    isSelected
+                      ? 'shadow-[0_0_24px_-10px_rgba(34,211,238,0.4)] border-white/20'
+                      : ''
+                  }`}
+                >
+                  <div
+                    className={`w-11 h-11 rounded-xl border flex items-center justify-center shrink-0 transition-transform group-hover:scale-105 ${game.iconBg}`}
+                  >
+                    <game.Icon className={`w-5 h-5 ${game.iconColor}`} />
+                  </div>
+
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-2">
+                      <h2 className="font-display text-sm sm:text-base font-extrabold text-white truncate">
+                        {game.title}
+                      </h2>
+                      {isSelected && (
+                        <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 shrink-0 shadow-[0_0_8px_#22d3ee]" />
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-400 truncate mt-0.5">{game.subtitle}</p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleSelectGameCard(game.id);
+                    }}
+                    className={`min-h-[38px] px-3.5 rounded-xl bg-white/8 border border-white/15 text-xs font-bold text-slate-100 flex items-center gap-1 transition-all cursor-pointer whitespace-nowrap shrink-0 ${game.btnHover}`}
+                  >
+                    <span>Play</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              );
+            })}
+          </section>
+        )}
+
+        {/* TAB 2: ONLINE ROOM */}
+        {activeTab === 'online' && (
+          <section className="rounded-2xl bg-white/5 backdrop-blur-md border border-white/10 p-4 sm:p-5 flex flex-col gap-4">
+            {renderGameQuickSelector(onlineMode !== 'none')}
+
+            <div className="border-t border-white/10 pt-3">
+              <h2 className="font-display text-lg sm:text-xl font-extrabold text-white">
+                {activeGame === 'bingo'
+                  ? 'Online 2–4P Bingo Pro'
+                  : activeGame === 'ludo'
+                    ? ludoMode === '2v2'
+                      ? 'Online 2v2 Team Ludo'
+                      : 'Online 2–4P Ludo'
+                    : isCurrentGame2v2
+                      ? `Online 2v2 ${currentGameMeta.title}`
+                      : `Online ${currentGameMeta.title}`}
+              </h2>
+              <p className="text-xs sm:text-sm text-slate-300 mt-1 leading-relaxed">
+                {activeGame === 'bingo'
+                  ? 'Private boards stay hidden until match over. Open seats auto-fill with AI Bots.'
+                  : isCurrentGame2v2
+                    ? 'Up to 4 friends can join Team A vs Team B—open slots auto-fill with AI Bots.'
+                    : activeGame === 'ludo'
+                      ? 'Create a 5-letter room for up to 4 players—open seats auto-fill with AI Bots.'
+                      : 'Create a private 5-letter room or join a friend over low-latency P2P with live chat.'}
+              </p>
+            </div>
+
+            {/* When not inside an active room: Create Room + Join With Code */}
+            {onlineMode === 'none' && (
+              <div className="flex flex-col gap-3">
+                <button
+                  type="button"
+                  onClick={onCreateRoom}
+                  className="min-h-[52px] w-full px-5 rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 text-slate-950 font-extrabold text-sm flex items-center justify-center gap-2 shadow-[0_0_24px_rgba(6,182,212,0.28)] active:scale-[0.98] transition-all cursor-pointer"
+                >
+                  <Zap className="w-4 h-4" />
+                  <span>Create Room</span>
+                </button>
+
+                <div className="rounded-xl bg-black/25 border border-white/10 p-3.5 flex flex-col gap-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-semibold text-slate-200">Join With Code</p>
+                    <span className="text-[10px] font-medium text-slate-400">
+                      5-character room code
                     </span>
                   </div>
-                  <h2 className="font-display text-2xl font-bold text-white mt-1">
-                    {activeGame === 'bingo' || activeGame === 'ludo' || isCurrentGame2v2
-                      ? 'Play With Friends'
-                      : 'Play With a Friend'}
-                  </h2>
-                  <p className="text-sm text-slate-300 mt-1 leading-relaxed">
-                    {activeGame === 'bingo'
-                      ? 'Arrange your private grid while opponents stay hidden. Empty seats auto-fill with smart AI Bots.'
-                      : isCurrentGame2v2
-                        ? 'Up to 4 friends can join Team A vs Team B—empty team slots auto-fill with AI Bots.'
-                        : activeGame === 'ludo'
-                          ? 'Up to 4 friends can join your 5-letter room—empty Ludo seats auto-fill with AI Bots.'
-                          : 'Create a private 5-letter room or join a friend over real-time P2P with live chat.'}
-                  </p>
-                </div>
-              </div>
-
-              {/* Mode Switcher when not actively inside a room */}
-              {onlineMode === 'none' && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                  <button
-                    type="button"
-                    onClick={onCreateRoom}
-                    className="min-h-[56px] px-5 py-3.5 rounded-xl bg-gradient-to-r from-cyan-500 to-emerald-500 hover:from-cyan-400 hover:to-emerald-400 text-slate-950 font-bold text-sm flex items-center justify-center gap-2 shadow-[0_0_24px_rgba(6,182,212,0.28)] active:scale-[0.98] transition-all cursor-pointer"
-                  >
-                    <Zap className="w-4 h-4" />
-                    <span>Create Room</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setOnlineMode('join')}
-                    className="min-h-[56px] px-5 py-3.5 rounded-xl bg-slate-800/90 hover:bg-slate-800 border border-white/15 hover:border-cyan-400/50 text-white font-semibold text-sm flex items-center justify-center gap-2 active:scale-[0.98] transition-all cursor-pointer"
-                  >
-                    <Swords className="w-4 h-4 text-cyan-400" />
-                    <span>Join With Code</span>
-                  </button>
-                </div>
-              )}
-
-              {/* Create Room Staging View */}
-              {onlineMode === 'create' && (
-                <div className="rounded-xl bg-slate-950/70 border border-white/10 p-4 flex flex-col gap-4">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      {connectionStatus === 'connected' ? (
-                        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-400">
-                          <span className="w-2 h-2 rounded-full bg-emerald-400" />
-                          <Wifi className="w-3.5 h-3.5" />
-                          <span>Connected</span>
-                        </span>
-                      ) : connectionStatus === 'disconnected' ? (
-                        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-rose-400">
-                          <span className="w-2 h-2 rounded-full bg-rose-400" />
-                          <WifiOff className="w-3.5 h-3.5" />
-                          <span>Disconnected</span>
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-cyan-300">
-                          <span className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse" />
-                          <Wifi className="w-3.5 h-3.5" />
-                          <span>Waiting for opponent...</span>
-                        </span>
-                      )}
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={onLeaveRoom}
-                      className="min-h-[36px] px-2.5 rounded-lg text-xs font-medium text-slate-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
-                    >
-                      Cancel Room
-                    </button>
-                  </div>
-
-                  {/* Room Code Display */}
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-900/80 border border-cyan-500/25 rounded-xl p-3.5">
-                    <div>
-                      <p className="text-xs text-slate-400 font-medium">Room Code</p>
-                      <p className="font-mono text-3xl font-bold tracking-[0.22em] text-cyan-300 tabular-nums mt-0.5">
-                        {roomCode}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={handleCopyCode}
-                        className="min-h-[44px] px-3.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/10 text-xs font-semibold text-white flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-                      >
-                        {copied ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4 text-cyan-400" />}
-                        <span>{copied ? 'Copied' : 'Copy Code'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleShareChallenge}
-                        className="min-h-[44px] px-3.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/35 text-xs font-semibold text-emerald-300 flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-                      >
-                        <Share2 className="w-4 h-4" />
-                        <span>Share Challenge</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {sharedFeedback && (
-                    <p className="text-xs text-emerald-400 font-medium">{sharedFeedback}</p>
-                  )}
-
-                  {/* Host Match Settings */}
-                  {activeGame === 'cricket' ? (
-                    <div className="flex flex-col gap-3">
-                      <div>
-                        <p className="text-xs font-medium text-slate-400 mb-2">Team Mode</p>
-                        <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-900/90 border border-white/10">
-                          <button
-                            type="button"
-                            onClick={() => onChangeCricketTeamMode('1v1')}
-                            className={`min-h-[42px] px-2 rounded-lg text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
-                              cricketTeamMode === '1v1'
-                                ? 'bg-cyan-500/20 border border-cyan-400/50 text-cyan-200'
-                                : 'text-slate-400 hover:text-white border border-transparent'
-                            }`}
-                          >
-                            1v1 Duel
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onChangeCricketTeamMode('2v2')}
-                            className={`min-h-[42px] px-2 rounded-lg text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
-                              cricketTeamMode === '2v2'
-                                ? 'bg-emerald-500/20 border border-emerald-400/50 text-emerald-200'
-                                : 'text-slate-400 hover:text-white border border-transparent'
-                            }`}
-                          >
-                            2v2 Teams
-                          </button>
-                        </div>
-                      </div>
-
-                      {cricketTeamMode === '2v2' && renderCricketTeamSlots(true)}
-
-                      <div>
-                        <p className="text-xs font-medium text-slate-400 mb-2">Match Format</p>
-                        <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-900/90 border border-white/10">
-                          <button
-                            type="button"
-                            onClick={() => onChangeFormat('unlimited')}
-                            className={`min-h-[44px] px-2 rounded-lg text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
-                              matchFormat === 'unlimited'
-                                ? 'bg-cyan-500/20 border border-cyan-400/50 text-cyan-200'
-                                : 'text-slate-400 hover:text-white border border-transparent'
-                            }`}
-                          >
-                            Unlimited Overs
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onChangeFormat('limited')}
-                            className={`min-h-[44px] px-2 rounded-lg text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
-                              matchFormat === 'limited'
-                                ? 'bg-emerald-500/20 border border-emerald-400/50 text-emerald-200'
-                                : 'text-slate-400 hover:text-white border border-transparent'
-                            }`}
-                          >
-                            Limited Overs
-                          </button>
-                        </div>
-                      </div>
-
-                      <div>
-                        <p className="text-xs font-medium text-slate-400 mb-2">Wickets per Innings</p>
-                        <div
-                          className={`grid gap-2 ${
-                            matchFormat === 'limited' ? 'grid-cols-4' : 'grid-cols-3'
-                          }`}
-                        >
-                          {wicketOptions.map((w) => (
-                            <button
-                              key={w}
-                              type="button"
-                              onClick={() => onChangeWickets(w)}
-                              className={`min-h-[44px] rounded-xl text-xs sm:text-sm font-semibold border transition-all cursor-pointer ${
-                                maxWickets === w
-                                  ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200 shadow-[0_0_16px_rgba(6,182,212,0.18)]'
-                                  : 'bg-slate-900/70 border-white/10 text-slate-300 hover:border-white/25'
-                              }`}
-                            >
-                              {w} {w === 1 ? 'Wkt' : 'Wkts'}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      {matchFormat === 'limited' && (
-                        <div>
-                          <p className="text-xs font-medium text-slate-400 mb-2">
-                            Overs per Innings (Tie = 1-Over Super Over)
-                          </p>
-                          <div className="grid grid-cols-3 gap-2">
-                            {oversOptions.map((ov) => (
-                              <button
-                                key={ov}
-                                type="button"
-                                onClick={() => onChangeOvers(ov)}
-                                className={`min-h-[44px] rounded-xl text-xs sm:text-sm font-semibold border transition-all cursor-pointer ${
-                                  maxOvers === ov
-                                    ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
-                                    : 'bg-slate-900/70 border-white/10 text-slate-300 hover:border-white/25'
-                                }`}
-                              >
-                                {ov} Overs ({ov * 6}b)
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  ) : activeGame === 'soccer' ? (
-                    <div className="flex flex-col gap-3">
-                      {renderTeamModeSelector(soccerTeamMode, onChangeSoccerTeamMode, 'online')}
-                      {soccerTeamMode === '2v2' && renderCricketTeamSlots(true)}
-                      <div>
-                        <p className="text-xs font-medium text-slate-400 mb-2">
-                          Flick Soccer Match Target
-                        </p>
-                        <div className="grid grid-cols-2 gap-2">
-                          {([3, 5] as SoccerTargetGoals[]).map((g) => (
-                            <button
-                              key={g}
-                              type="button"
-                              onClick={() => onChangeSoccerGoals(g)}
-                              className={`min-h-[44px] rounded-xl text-xs sm:text-sm font-semibold border transition-all cursor-pointer ${
-                                soccerTargetGoals === g
-                                  ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
-                                  : 'bg-slate-900/70 border-white/10 text-slate-300 hover:border-white/25'
-                              }`}
-                            >
-                              First to {g} Goals
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-                  ) : activeGame === 'dots' ? (
-                    <div className="flex flex-col gap-3">
-                      {renderTeamModeSelector(dotsTeamMode, onChangeDotsTeamMode, 'online')}
-                      {dotsTeamMode === '2v2' && renderCricketTeamSlots(true)}
-                      <div>
-                        <p className="text-xs font-medium text-slate-400 mb-2">
-                          Dots &amp; Boxes Grid Size (Boxes)
-                        </p>
-                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                          {([5, 7, 8, 10] as DotsGridSize[]).map((size) => (
-                            <button
-                              key={size}
-                              type="button"
-                              onClick={() => onChangeDotsGridSize(size)}
-                              className={`min-h-[46px] px-2 rounded-xl text-xs font-semibold border transition-all cursor-pointer flex flex-col items-center justify-center ${
-                                dotsGridSize === size
-                                  ? 'bg-sky-500/20 border-sky-400 text-sky-200 shadow-[0_0_16px_rgba(56,189,248,0.16)]'
-                                  : 'bg-slate-900/70 border-white/10 text-slate-300 hover:border-white/25'
-                              }`}
-                            >
-                              <span>{size}×{size}</span>
-                              <span className="text-[10px] text-slate-400 font-normal">
-                                {size * size} sq
-                              </span>
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-                  ) : activeGame === 'bricks' ? (
-                    <div className="flex flex-col gap-3">
-                      {renderTeamModeSelector(bricksTeamMode, onChangeBricksTeamMode, 'online')}
-                      {bricksTeamMode === '2v2' && renderCricketTeamSlots(true)}
-                      <div>
-                        <p className="text-xs font-medium text-slate-400 mb-2">
-                          Word Length (Hidden Bricks)
-                        </p>
-                        <div className="grid grid-cols-5 gap-1.5 sm:gap-2">
-                          {([4, 5, 6, 7, 8] as WordLength[]).map((len) => (
-                            <button
-                              key={len}
-                              type="button"
-                              onClick={() => onChangeBricksWordLength(len)}
-                              className={`min-h-[44px] px-1 rounded-xl text-xs font-semibold border transition-all cursor-pointer flex flex-col items-center justify-center ${
-                                bricksWordLength === len
-                                  ? 'bg-amber-500/20 border-amber-400 text-amber-200 shadow-[0_0_16px_rgba(245,158,11,0.16)]'
-                                  : 'bg-slate-900/70 border-white/10 text-slate-300 hover:border-white/25'
-                              }`}
-                            >
-                              <span>{len}</span>
-                              <span className="text-[10px] text-slate-400 font-normal">Letters</span>
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div>
-                        <p className="text-xs font-medium text-slate-400 mb-2">Word Validation Rule</p>
-                        <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-900/90 border border-white/10">
-                          <button
-                            type="button"
-                            onClick={() => onChangeBricksWordRule('dictionary')}
-                            className={`min-h-[44px] px-2 rounded-lg text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
-                              bricksWordRule === 'dictionary'
-                                ? 'bg-emerald-500/20 border border-emerald-400/50 text-emerald-200'
-                                : 'text-slate-400 hover:text-white border border-transparent'
-                            }`}
-                          >
-                            Valid Dictionary Only
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onChangeBricksWordRule('freestyle')}
-                            className={`min-h-[44px] px-2 rounded-lg text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
-                              bricksWordRule === 'freestyle'
-                                ? 'bg-amber-500/20 border border-amber-400/50 text-amber-200'
-                                : 'text-slate-400 hover:text-white border border-transparent'
-                            }`}
-                          >
-                            Freestyle
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  ) : activeGame === 'sniper3d' ? (
-                    <div className="flex flex-col gap-3">
-                      {renderTeamModeSelector(sniper3dTeamMode, onChangeSniper3dTeamMode, 'online')}
-                      {sniper3dTeamMode === '2v2' && renderCricketTeamSlots(true)}
-                      <div className="rounded-xl bg-slate-900/75 border border-purple-400/25 p-3 text-xs text-slate-300 flex items-center justify-between gap-2">
-                        <span>3D Tactical Cover Shooter · 2 HP</span>
-                        <span className="font-mono text-cyan-300 font-semibold">24-Brick Walls</span>
-                      </div>
-                    </div>
-                  ) : activeGame === 'bingo' ? (
-                    renderBingoConfigControls('online')
-                  ) : (
-                    <div className="flex flex-col gap-3">
-                      <div>
-                        <p className="text-xs font-medium text-slate-400 mb-2">Ludo Mode</p>
-                        <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-900/90 border border-white/10">
-                          <button
-                            type="button"
-                            onClick={() => onChangeLudoMode('ffa')}
-                            className={`min-h-[42px] px-2 rounded-lg text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
-                              ludoMode === 'ffa'
-                                ? 'bg-rose-500/20 border border-rose-400/50 text-rose-200'
-                                : 'text-slate-400 hover:text-white border border-transparent'
-                            }`}
-                          >
-                            Free-For-All
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onChangeLudoMode('2v2')}
-                            className={`min-h-[42px] px-2 rounded-lg text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
-                              ludoMode === '2v2'
-                                ? 'bg-emerald-500/20 border border-emerald-400/50 text-emerald-200'
-                                : 'text-slate-400 hover:text-white border border-transparent'
-                            }`}
-                          >
-                            2v2 Teams
-                          </button>
-                        </div>
-                      </div>
-
-                      {ludoMode === '2v2' ? (
-                        renderCricketTeamSlots(true)
-                      ) : (
-                        <div>
-                          <p className="text-xs font-medium text-slate-400 mb-2">
-                            Ludo Player Count (Empty Seats Auto-Fill AI Bots)
-                          </p>
-                          <div className="grid grid-cols-3 gap-2">
-                            {([2, 3, 4] as LudoPlayerCount[]).map((count) => {
-                              const disabled = count < Math.min(4, 1 + connectedPeersCount);
-                              return (
-                                <button
-                                  key={count}
-                                  type="button"
-                                  disabled={disabled}
-                                  onClick={() => onChangeLudoPlayerCount(count)}
-                                  className={`min-h-[44px] px-2 rounded-xl text-xs sm:text-sm font-semibold border transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                                    ludoPlayerCount === count
-                                      ? 'bg-rose-500/20 border-rose-400 text-rose-200 shadow-[0_0_16px_rgba(244,63,94,0.16)]'
-                                      : 'bg-slate-900/70 border-white/10 text-slate-300 hover:border-white/25'
-                                  }`}
-                                >
-                                  {count} Players
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      )}
-
-                      <div>
-                        <p className="text-xs font-medium text-slate-400 mb-2">Tokens per Player</p>
-                        <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-900/90 border border-white/10">
-                          <button
-                            type="button"
-                            onClick={() => onChangeLudoTokensPerPlayer(4)}
-                            className={`min-h-[42px] px-2 rounded-lg text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
-                              ludoTokensPerPlayer === 4
-                                ? 'bg-rose-500/20 border border-rose-400/50 text-rose-200'
-                                : 'text-slate-400 hover:text-white border border-transparent'
-                            }`}
-                          >
-                            Classic 4 Tokens
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onChangeLudoTokensPerPlayer(2)}
-                            className={`min-h-[42px] px-2 rounded-lg text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
-                              ludoTokensPerPlayer === 2
-                                ? 'bg-amber-500/20 border border-amber-400/50 text-amber-200'
-                                : 'text-slate-400 hover:text-white border border-transparent'
-                            }`}
-                          >
-                            Quick 2 Tokens
-                          </button>
-                        </div>
-                      </div>
-
-                      {/* 4-Color Seat Roster Preview (FFA) */}
-                      {ludoMode === 'ffa' && (
-                        <div>
-                          <p className="text-xs font-medium text-slate-400 mb-1.5">
-                            Seat Assignment ({1 + connectedPeersCount}/{Math.max(ludoPlayerCount, 1 + connectedPeersCount)} Humans)
-                          </p>
-                          <div className="grid grid-cols-2 gap-1.5">
-                            {(roomRoster.length > 0
-                              ? roomRoster
-                              : buildRoomRoster(
-                                  [{ id: 'host', name: playerName || 'Host', isHost: true }],
-                                  ludoPlayerCount
-                                )
-                            ).map((seat) => {
-                              const meta = LUDO_COLOR_META[seat.color];
-                              return (
-                                <div
-                                  key={seat.color}
-                                  className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-900/80 border border-white/10 text-xs"
-                                >
-                                  <div className="flex items-center gap-1.5 min-w-0">
-                                    <span
-                                      className="w-2.5 h-2.5 rounded-full shrink-0"
-                                      style={{ backgroundColor: meta.hex }}
-                                    />
-                                    <span className="font-semibold text-white truncate">
-                                      {seat.name}
-                                    </span>
-                                  </div>
-                                  <span
-                                    className={`text-[10px] font-semibold shrink-0 ${
-                                      seat.isAI ? 'text-slate-400' : 'text-emerald-300'
-                                    }`}
-                                  >
-                                    {seat.isAI ? 'AI Bot' : seat.isHost ? 'Host' : 'Joined'}
-                                  </span>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {connectionError && (
-                    <div className="flex items-center justify-between gap-2 rounded-xl bg-rose-500/10 border border-rose-500/30 p-3 text-xs text-rose-300">
-                      <span>{connectionError}</span>
-                      <button
-                        type="button"
-                        onClick={onReconnect}
-                        className="min-h-[36px] px-3 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 font-semibold text-rose-100 flex items-center gap-1 shrink-0 cursor-pointer"
-                      >
-                        <RefreshCw className="w-3.5 h-3.5" />
-                        <span>Retry Connection</span>
-                      </button>
-                    </div>
-                  )}
-
-                  {/* Start Match CTA once Guest connects (or anytime in Ludo / 2v2 Teams so empty seats auto-fill with AI Bots) */}
-                  {activeGame === 'ludo' || isCurrentGame2v2 || opponentName ? (
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1 border-t border-white/10">
-                      <div>
-                        <p className="text-xs text-slate-400">
-                          {connectedPeersCount > 0
-                            ? `${connectedPeersCount} ${connectedPeersCount === 1 ? 'Friend' : 'Friends'} Connected`
-                            : 'Share Code or Start with AI Fill'}
-                        </p>
-                        <p className="text-sm font-bold text-emerald-300">
-                          {isCurrentGame2v2
-                            ? `${1 + connectedPeersCount} Human · ${Math.max(0, 4 - (1 + connectedPeersCount))} AI Fill`
-                            : activeGame === 'ludo'
-                              ? `${1 + connectedPeersCount} Human · ${Math.max(0, ludoPlayerCount - (1 + connectedPeersCount))} AI ${
-                                  Math.max(0, ludoPlayerCount - (1 + connectedPeersCount)) === 1
-                                    ? 'Bot'
-                                    : 'Bots'
-                                }`
-                              : opponentName}
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={onStartOnlineMatch}
-                        className="min-h-[48px] px-6 rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 text-slate-950 font-bold text-sm flex items-center justify-center gap-2 shadow-[0_0_24px_rgba(16,185,129,0.28)] cursor-pointer"
-                      >
-                        <span>
-                          {activeGame === 'cricket'
-                            ? cricketTeamMode === '2v2'
-                              ? 'Start 2v2 Live Toss'
-                              : 'Start Live Toss'
-                            : activeGame === 'soccer'
-                              ? soccerTeamMode === '2v2'
-                                ? 'Kick Off 2v2 Soccer'
-                                : 'Kick Off Flick Soccer'
-                              : activeGame === 'dots'
-                                ? dotsTeamMode === '2v2'
-                                  ? 'Start 2v2 Dots & Boxes'
-                                  : 'Start Dots & Boxes'
-                                : activeGame === 'bricks'
-                                  ? bricksTeamMode === '2v2'
-                                    ? 'Start 2v2 Word Bricks'
-                                    : 'Start Word Bricks'
-                                  : activeGame === 'sniper3d'
-                                    ? sniper3dTeamMode === '2v2'
-                                      ? 'Deploy 2v2 Sniper 3D'
-                                      : 'Deploy Sniper 3D'
-                                    : activeGame === 'bingo'
-                                      ? `Start ${bingoRows}×${bingoCols} Bingo Pro`
-                                      : ludoMode === '2v2'
-                                        ? 'Start 2v2 Ludo'
-                                        : 'Start Ludo Match'}
-                        </span>
-                      </button>
-                    </div>
-                  ) : (
-                    <p className="text-xs text-slate-400">
-                      Share the 5-letter code with your friend to unlock the 1v1 match start button.
-                    </p>
-                  )}
-                </div>
-              )}
-
-              {/* Join Room View */}
-              {onlineMode === 'join' && (
-                <div className="rounded-xl bg-slate-950/70 border border-white/10 p-4 flex flex-col gap-4">
-                  <div className="flex items-center justify-between">
-                    <p className="text-sm font-semibold text-white">Enter 5-Character Room Code</p>
-                    <button
-                      type="button"
-                      onClick={onLeaveRoom}
-                      className="min-h-[36px] px-2.5 rounded-lg text-xs font-medium text-slate-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
-                    >
-                      Back
-                    </button>
-                  </div>
-
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
-                      onJoinRoom();
+                      if (joinCodeInput.length === 5) {
+                        setOnlineMode('join');
+                        onJoinRoom();
+                      } else {
+                        setOnlineMode('join');
+                      }
                     }}
-                    className="flex flex-col sm:flex-row gap-2.5"
+                    className="flex flex-col sm:flex-row gap-2"
                   >
                     <input
                       type="text"
@@ -1338,114 +1010,409 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                       maxLength={5}
                       autoCapitalize="characters"
                       autoComplete="off"
-                      className="h-12 flex-1 px-4 rounded-xl bg-slate-900 border border-white/15 focus:border-cyan-400 font-mono text-xl font-bold tracking-[0.26em] text-center sm:text-left text-cyan-200 placeholder:text-slate-600 placeholder:tracking-normal placeholder:text-sm focus:outline-none uppercase"
+                      className="h-11 flex-1 px-3.5 rounded-xl bg-black/40 border border-white/15 focus:border-cyan-400 font-mono text-base font-bold tracking-[0.24em] text-center sm:text-left text-cyan-200 placeholder:text-slate-500 placeholder:tracking-normal placeholder:text-xs focus:outline-none uppercase"
                     />
                     <button
                       type="submit"
-                      disabled={joinCodeInput.length !== 5 || connectionStatus === 'connecting'}
-                      className="min-h-[48px] px-6 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-45 disabled:pointer-events-none text-slate-950 font-bold text-sm transition-colors cursor-pointer whitespace-nowrap"
+                      className="min-h-[44px] px-4 rounded-xl bg-transparent hover:bg-cyan-500/15 border border-cyan-400/70 text-cyan-200 font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap"
                     >
-                      {connectionStatus === 'connecting' ? 'Connecting...' : 'Join Match'}
+                      <Swords className="w-4 h-4" />
+                      <span>Join With Code</span>
                     </button>
                   </form>
+                </div>
+              </div>
+            )}
 
-                  {connectionStatus !== 'idle' && (
-                    <div className="flex items-center justify-between gap-2 text-xs">
-                      <span
-                        className={`inline-flex items-center gap-1.5 font-semibold ${
-                          connectionStatus === 'connected'
-                            ? 'text-emerald-400'
-                            : connectionStatus === 'disconnected'
-                              ? 'text-rose-400'
-                              : 'text-cyan-300'
-                        }`}
-                      >
-                        <span
-                          className={`w-2 h-2 rounded-full ${
-                            connectionStatus === 'connected'
-                              ? 'bg-emerald-400'
-                              : connectionStatus === 'disconnected'
-                                ? 'bg-rose-400'
-                                : 'bg-cyan-400 animate-pulse'
-                          }`}
-                        />
-                        {joinProgressLabel}
+            {/* Create Room Staging View */}
+            {onlineMode === 'create' && (
+              <div className="rounded-xl bg-black/30 border border-white/10 p-4 flex flex-col gap-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    {connectionStatus === 'connected' ? (
+                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-400">
+                        <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                        <Wifi className="w-3.5 h-3.5" />
+                        <span>Connected</span>
                       </span>
+                    ) : connectionStatus === 'disconnected' ? (
+                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-rose-400">
+                        <span className="w-2 h-2 rounded-full bg-rose-400" />
+                        <WifiOff className="w-3.5 h-3.5" />
+                        <span>Disconnected</span>
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-cyan-300">
+                        <span className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse" />
+                        <Wifi className="w-3.5 h-3.5" />
+                        <span>Waiting for opponent...</span>
+                      </span>
+                    )}
+                  </div>
 
-                      {(connectionStatus === 'disconnected' || connectionStatus === 'reconnecting') && (
+                  <button
+                    type="button"
+                    onClick={onLeaveRoom}
+                    className="min-h-[34px] px-2.5 rounded-lg text-xs font-medium text-slate-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+                  >
+                    Cancel Room
+                  </button>
+                </div>
+
+                {/* Room Code Display */}
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white/5 border border-cyan-400/25 rounded-xl p-3.5">
+                  <div>
+                    <p className="text-[11px] text-slate-400 font-medium">Room Code</p>
+                    <p className="font-mono text-3xl font-bold tracking-[0.22em] text-cyan-300 tabular-nums mt-0.5">
+                      {roomCode}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleCopyCode}
+                      className="min-h-[42px] px-3.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-semibold text-white flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      {copied ? (
+                        <Check className="w-4 h-4 text-emerald-400" />
+                      ) : (
+                        <Copy className="w-4 h-4 text-cyan-400" />
+                      )}
+                      <span>{copied ? 'Copied' : 'Copy Code'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleShareChallenge}
+                      className="min-h-[42px] px-3.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/35 text-xs font-semibold text-emerald-300 flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <Share2 className="w-4 h-4" />
+                      <span>Share</span>
+                    </button>
+                  </div>
+                </div>
+
+                {sharedFeedback && (
+                  <p className="text-xs text-emerald-400 font-medium">{sharedFeedback}</p>
+                )}
+
+                {/* Host Match Settings */}
+                {activeGame === 'cricket' ? (
+                  <div className="flex flex-col gap-3">
+                    {renderTeamModeSelector(cricketTeamMode, onChangeCricketTeamMode, 'online')}
+                    {cricketTeamMode === '2v2' && renderCricketTeamSlots(true)}
+
+                    <div>
+                      <p className="text-xs font-medium text-slate-400 mb-1.5">Match Format</p>
+                      <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-black/35 border border-white/10">
                         <button
                           type="button"
-                          onClick={onReconnect}
-                          className="min-h-[36px] px-3 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-cyan-100 font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer"
+                          onClick={() => onChangeFormat('unlimited')}
+                          className={`min-h-[42px] px-2 rounded-lg text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
+                            matchFormat === 'unlimited'
+                              ? 'bg-cyan-500/20 border border-cyan-400/55 text-cyan-100'
+                              : 'text-slate-400 hover:text-white border border-transparent'
+                          }`}
                         >
-                          <RefreshCw className="w-3.5 h-3.5" />
-                          <span>Retry Connection</span>
+                          Unlimited Overs
                         </button>
-                      )}
-                    </div>
-                  )}
-
-                  {connectionStatus === 'connected' && (
-                    <div className="flex flex-col gap-2">
-                      <div className="rounded-xl bg-slate-900/80 border border-white/10 px-3 py-2 text-xs text-slate-300 flex items-center justify-between gap-2">
-                        <span className="text-slate-400">
-                          {activeGame === 'cricket'
-                            ? cricketTeamMode === '2v2'
-                              ? '2v2 Cricket Format'
-                              : 'Cricket Format'
-                            : activeGame === 'soccer'
-                              ? soccerTeamMode === '2v2'
-                                ? '2v2 Flick Soccer'
-                                : 'Flick Soccer Target'
-                              : activeGame === 'dots'
-                                ? dotsTeamMode === '2v2'
-                                  ? '2v2 Dots & Boxes'
-                                  : 'Dots & Boxes Grid'
-                                : activeGame === 'bricks'
-                                  ? bricksTeamMode === '2v2'
-                                    ? '2v2 Word Bricks'
-                                    : 'Word Bricks Mode'
-                                  : activeGame === 'sniper3d'
-                                    ? sniper3dTeamMode === '2v2'
-                                      ? '2v2 Wall Sniper 3D'
-                                      : '1v1 Wall Sniper 3D'
-                                    : activeGame === 'bingo'
-                                      ? 'Bingo Pro (Custom Grid)'
-                                      : ludoMode === '2v2'
-                                        ? '2v2 Team Ludo'
-                                        : 'Ludo Setup'}
-                        </span>
-                        <span className="font-semibold text-cyan-200">
-                          {activeGame === 'cricket'
-                            ? `${cricketTeamMode.toUpperCase()} · ${
-                                matchFormat === 'unlimited'
-                                  ? `Unlimited · ${maxWickets} ${maxWickets === 1 ? 'Wkt' : 'Wkts'}`
-                                  : `${maxOvers} Overs · ${maxWickets} ${maxWickets === 1 ? 'Wkt' : 'Wkts'}`
-                              }`
-                            : activeGame === 'soccer'
-                              ? `${soccerTeamMode === '2v2' ? '2v2 · ' : ''}First to ${soccerTargetGoals} Goals`
-                              : activeGame === 'dots'
-                                ? `${dotsTeamMode === '2v2' ? '2v2 · ' : ''}${dotsGridSize}×${dotsGridSize} (${dotsGridSize * dotsGridSize} sq)`
-                                : activeGame === 'bricks'
-                                  ? `${bricksTeamMode === '2v2' ? '2v2 · ' : ''}${bricksWordLength} Letters · ${bricksWordRule === 'dictionary' ? 'Dictionary' : 'Freestyle'}`
-                                  : activeGame === 'sniper3d'
-                                    ? `${sniper3dTeamMode.toUpperCase()} · 2 HP · Destructible Walls`
-                                    : activeGame === 'bingo'
-                                      ? `${bingoPlayerCount}P · ${bingoRows}×${bingoCols} (1–${bingoTotalNums}) · Win ${bingoTargetLines}`
-                                      : ludoMode === '2v2'
-                                        ? `2v2 Teams · ${ludoTokensPerPlayer} Tokens`
-                                        : `${ludoPlayerCount} Players · ${ludoTokensPerPlayer} Tokens`}
-                        </span>
+                        <button
+                          type="button"
+                          onClick={() => onChangeFormat('limited')}
+                          className={`min-h-[42px] px-2 rounded-lg text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
+                            matchFormat === 'limited'
+                              ? 'bg-emerald-500/20 border border-emerald-400/55 text-emerald-100'
+                              : 'text-slate-400 hover:text-white border border-transparent'
+                          }`}
+                        >
+                          Limited Overs
+                        </button>
                       </div>
-                      {isCurrentGame2v2 && renderCricketTeamSlots(true)}
-                      {activeGame === 'ludo' && ludoMode === 'ffa' && roomRoster.length > 0 && (
+                    </div>
+
+                    <div>
+                      <p className="text-xs font-medium text-slate-400 mb-1.5">
+                        Wickets per Innings
+                      </p>
+                      <div
+                        className={`grid gap-2 ${
+                          matchFormat === 'limited' ? 'grid-cols-4' : 'grid-cols-3'
+                        }`}
+                      >
+                        {wicketOptions.map((w) => (
+                          <button
+                            key={w}
+                            type="button"
+                            onClick={() => onChangeWickets(w)}
+                            className={`min-h-[42px] rounded-xl text-xs sm:text-sm font-semibold border transition-all cursor-pointer ${
+                              maxWickets === w
+                                ? 'bg-cyan-500/20 border-cyan-400 text-cyan-100 shadow-[0_0_16px_rgba(6,182,212,0.18)]'
+                                : 'bg-black/30 border-white/10 text-slate-300 hover:border-white/25'
+                            }`}
+                          >
+                            {w} {w === 1 ? 'Wkt' : 'Wkts'}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {matchFormat === 'limited' && (
+                      <div>
+                        <p className="text-xs font-medium text-slate-400 mb-1.5">
+                          Overs per Innings (Tie = 1-Over Super Over)
+                        </p>
+                        <div className="grid grid-cols-3 gap-2">
+                          {oversOptions.map((ov) => (
+                            <button
+                              key={ov}
+                              type="button"
+                              onClick={() => onChangeOvers(ov)}
+                              className={`min-h-[42px] rounded-xl text-xs sm:text-sm font-semibold border transition-all cursor-pointer ${
+                                maxOvers === ov
+                                  ? 'bg-emerald-500/20 border-emerald-400 text-emerald-100'
+                                  : 'bg-black/30 border-white/10 text-slate-300 hover:border-white/25'
+                              }`}
+                            >
+                              {ov} Overs ({ov * 6}b)
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ) : activeGame === 'soccer' ? (
+                  <div className="flex flex-col gap-3">
+                    {renderTeamModeSelector(soccerTeamMode, onChangeSoccerTeamMode, 'online')}
+                    {soccerTeamMode === '2v2' && renderCricketTeamSlots(true)}
+                    <div>
+                      <p className="text-xs font-medium text-slate-400 mb-1.5">
+                        Flick Soccer Match Target
+                      </p>
+                      <div className="grid grid-cols-2 gap-2">
+                        {([3, 5] as SoccerTargetGoals[]).map((g) => (
+                          <button
+                            key={g}
+                            type="button"
+                            onClick={() => onChangeSoccerGoals(g)}
+                            className={`min-h-[42px] rounded-xl text-xs sm:text-sm font-semibold border transition-all cursor-pointer ${
+                              soccerTargetGoals === g
+                                ? 'bg-emerald-500/20 border-emerald-400 text-emerald-100'
+                                : 'bg-black/30 border-white/10 text-slate-300 hover:border-white/25'
+                            }`}
+                          >
+                            First to {g} Goals
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                ) : activeGame === 'dots' ? (
+                  <div className="flex flex-col gap-3">
+                    {renderTeamModeSelector(dotsTeamMode, onChangeDotsTeamMode, 'online')}
+                    {dotsTeamMode === '2v2' && renderCricketTeamSlots(true)}
+                    <div>
+                      <p className="text-xs font-medium text-slate-400 mb-1.5">
+                        Dots &amp; Boxes Grid Size (Boxes)
+                      </p>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                        {([5, 7, 8, 10] as DotsGridSize[]).map((size) => (
+                          <button
+                            key={size}
+                            type="button"
+                            onClick={() => onChangeDotsGridSize(size)}
+                            className={`min-h-[44px] px-2 rounded-xl text-xs font-semibold border transition-all cursor-pointer flex flex-col items-center justify-center ${
+                              dotsGridSize === size
+                                ? 'bg-sky-500/20 border-sky-400 text-sky-100 shadow-[0_0_16px_rgba(56,189,248,0.16)]'
+                                : 'bg-black/30 border-white/10 text-slate-300 hover:border-white/25'
+                            }`}
+                          >
+                            <span>
+                              {size}×{size}
+                            </span>
+                            <span className="text-[10px] text-slate-400 font-normal">
+                              {size * size} sq
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                ) : activeGame === 'bricks' ? (
+                  <div className="flex flex-col gap-3">
+                    {renderTeamModeSelector(bricksTeamMode, onChangeBricksTeamMode, 'online')}
+                    {bricksTeamMode === '2v2' && renderCricketTeamSlots(true)}
+                    <div>
+                      <p className="text-xs font-medium text-slate-400 mb-1.5">
+                        Word Length (Hidden Bricks)
+                      </p>
+                      <div className="grid grid-cols-5 gap-1.5">
+                        {([4, 5, 6, 7, 8] as WordLength[]).map((len) => (
+                          <button
+                            key={len}
+                            type="button"
+                            onClick={() => onChangeBricksWordLength(len)}
+                            className={`min-h-[42px] px-1 rounded-xl text-xs font-semibold border transition-all cursor-pointer flex flex-col items-center justify-center ${
+                              bricksWordLength === len
+                                ? 'bg-amber-500/20 border-amber-400 text-amber-100 shadow-[0_0_16px_rgba(245,158,11,0.16)]'
+                                : 'bg-black/30 border-white/10 text-slate-300 hover:border-white/25'
+                            }`}
+                          >
+                            <span>{len}</span>
+                            <span className="text-[10px] text-slate-400 font-normal">Letters</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div>
+                      <p className="text-xs font-medium text-slate-400 mb-1.5">
+                        Word Validation Rule
+                      </p>
+                      <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-black/35 border border-white/10">
+                        <button
+                          type="button"
+                          onClick={() => onChangeBricksWordRule('dictionary')}
+                          className={`min-h-[42px] px-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                            bricksWordRule === 'dictionary'
+                              ? 'bg-emerald-500/20 border border-emerald-400/55 text-emerald-100'
+                              : 'text-slate-400 hover:text-white border border-transparent'
+                          }`}
+                        >
+                          Valid Dictionary Only
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onChangeBricksWordRule('freestyle')}
+                          className={`min-h-[42px] px-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                            bricksWordRule === 'freestyle'
+                              ? 'bg-amber-500/20 border border-amber-400/55 text-amber-100'
+                              : 'text-slate-400 hover:text-white border border-transparent'
+                          }`}
+                        >
+                          Freestyle
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ) : activeGame === 'sniper3d' ? (
+                  <div className="flex flex-col gap-3">
+                    {renderTeamModeSelector(sniper3dTeamMode, onChangeSniper3dTeamMode, 'online')}
+                    {sniper3dTeamMode === '2v2' && renderCricketTeamSlots(true)}
+                    <div className="rounded-xl bg-black/30 border border-purple-400/25 p-3 text-xs text-slate-300 flex items-center justify-between gap-2">
+                      <span>3D Tactical Cover Shooter · 2 HP</span>
+                      <span className="font-mono text-cyan-300 font-semibold">24-Brick Walls</span>
+                    </div>
+                  </div>
+                ) : activeGame === 'bingo' ? (
+                  renderBingoConfigControls('online')
+                ) : (
+                  <div className="flex flex-col gap-3">
+                    <div>
+                      <p className="text-xs font-medium text-slate-400 mb-1.5">Ludo Mode</p>
+                      <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-black/35 border border-white/10">
+                        <button
+                          type="button"
+                          onClick={() => onChangeLudoMode('ffa')}
+                          className={`min-h-[42px] px-2 rounded-lg text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
+                            ludoMode === 'ffa'
+                              ? 'bg-rose-500/20 border border-rose-400/55 text-rose-100'
+                              : 'text-slate-400 hover:text-white border border-transparent'
+                          }`}
+                        >
+                          Free-For-All
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onChangeLudoMode('2v2')}
+                          className={`min-h-[42px] px-2 rounded-lg text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
+                            ludoMode === '2v2'
+                              ? 'bg-emerald-500/20 border border-emerald-400/55 text-emerald-100'
+                              : 'text-slate-400 hover:text-white border border-transparent'
+                          }`}
+                        >
+                          2v2 Teams
+                        </button>
+                      </div>
+                    </div>
+
+                    {ludoMode === '2v2' ? (
+                      renderCricketTeamSlots(true)
+                    ) : (
+                      <div>
+                        <p className="text-xs font-medium text-slate-400 mb-1.5">
+                          Ludo Player Count (Empty Seats Auto-Fill AI Bots)
+                        </p>
+                        <div className="grid grid-cols-3 gap-2">
+                          {([2, 3, 4] as LudoPlayerCount[]).map((count) => {
+                            const disabled = count < Math.min(4, 1 + connectedPeersCount);
+                            return (
+                              <button
+                                key={count}
+                                type="button"
+                                disabled={disabled}
+                                onClick={() => onChangeLudoPlayerCount(count)}
+                                className={`min-h-[42px] px-2 rounded-xl text-xs sm:text-sm font-semibold border transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                                  ludoPlayerCount === count
+                                    ? 'bg-rose-500/20 border-rose-400 text-rose-100 shadow-[0_0_16px_rgba(244,63,94,0.16)]'
+                                    : 'bg-black/30 border-white/10 text-slate-300 hover:border-white/25'
+                                }`}
+                              >
+                                {count} Players
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    <div>
+                      <p className="text-xs font-medium text-slate-400 mb-1.5">
+                        Tokens per Player
+                      </p>
+                      <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-black/35 border border-white/10">
+                        <button
+                          type="button"
+                          onClick={() => onChangeLudoTokensPerPlayer(4)}
+                          className={`min-h-[42px] px-2 rounded-lg text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
+                            ludoTokensPerPlayer === 4
+                              ? 'bg-rose-500/20 border border-rose-400/55 text-rose-100'
+                              : 'text-slate-400 hover:text-white border border-transparent'
+                          }`}
+                        >
+                          Classic 4 Tokens
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onChangeLudoTokensPerPlayer(2)}
+                          className={`min-h-[42px] px-2 rounded-lg text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
+                            ludoTokensPerPlayer === 2
+                              ? 'bg-amber-500/20 border border-amber-400/55 text-amber-100'
+                              : 'text-slate-400 hover:text-white border border-transparent'
+                          }`}
+                        >
+                          Quick 2 Tokens
+                        </button>
+                      </div>
+                    </div>
+
+                    {ludoMode === 'ffa' && (
+                      <div>
+                        <p className="text-xs font-medium text-slate-400 mb-1.5">
+                          Seat Assignment ({1 + connectedPeersCount}/
+                          {Math.max(ludoPlayerCount, 1 + connectedPeersCount)} Humans)
+                        </p>
                         <div className="grid grid-cols-2 gap-1.5">
-                          {roomRoster.map((seat) => {
+                          {(roomRoster.length > 0
+                            ? roomRoster
+                            : buildRoomRoster(
+                                [{ id: 'host', name: displayName, isHost: true }],
+                                ludoPlayerCount
+                              )
+                          ).map((seat) => {
                             const meta = LUDO_COLOR_META[seat.color];
                             return (
                               <div
                                 key={seat.color}
-                                className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-900/80 border border-white/10 text-xs"
+                                className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-black/35 border border-white/10 text-xs"
                               >
                                 <div className="flex items-center gap-1.5 min-w-0">
                                   <span
@@ -1461,403 +1428,603 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                                     seat.isAI ? 'text-slate-400' : 'text-emerald-300'
                                   }`}
                                 >
-                                  {seat.isAI ? 'AI' : seat.isHost ? 'Host' : 'Player'}
+                                  {seat.isAI ? 'AI Bot' : seat.isHost ? 'Host' : 'Joined'}
                                 </span>
                               </div>
                             );
                           })}
                         </div>
-                      )}
-                    </div>
-                  )}
+                      </div>
+                    )}
+                  </div>
+                )}
 
-                  {connectionError && (
-                    <p className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/25 rounded-lg px-3 py-2">
-                      {connectionError}
+                {connectionError && (
+                  <div className="flex items-center justify-between gap-2 rounded-xl bg-rose-500/10 border border-rose-500/30 p-3 text-xs text-rose-300">
+                    <span>{connectionError}</span>
+                    <button
+                      type="button"
+                      onClick={onReconnect}
+                      className="min-h-[34px] px-3 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 font-semibold text-rose-100 flex items-center gap-1 shrink-0 cursor-pointer"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>Retry</span>
+                    </button>
+                  </div>
+                )}
+
+                {activeGame === 'ludo' || activeGame === 'bingo' || isCurrentGame2v2 || opponentName ? (
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-white/10">
+                    <div>
+                      <p className="text-xs text-slate-400">
+                        {connectedPeersCount > 0
+                          ? `${connectedPeersCount} ${connectedPeersCount === 1 ? 'Friend' : 'Friends'} Connected`
+                          : 'Share Code or Start with AI Fill'}
+                      </p>
+                      <p className="text-sm font-bold text-emerald-300">
+                        {isCurrentGame2v2
+                          ? `${1 + connectedPeersCount} Human · ${Math.max(0, 4 - (1 + connectedPeersCount))} AI Fill`
+                          : activeGame === 'ludo'
+                            ? `${1 + connectedPeersCount} Human · ${Math.max(0, ludoPlayerCount - (1 + connectedPeersCount))} AI ${
+                                Math.max(0, ludoPlayerCount - (1 + connectedPeersCount)) === 1
+                                  ? 'Bot'
+                                  : 'Bots'
+                              }`
+                            : activeGame === 'bingo'
+                              ? `${1 + connectedPeersCount} Human · ${Math.max(0, bingoPlayerCount - (1 + connectedPeersCount))} AI ${
+                                  Math.max(0, bingoPlayerCount - (1 + connectedPeersCount)) === 1
+                                    ? 'Bot'
+                                    : 'Bots'
+                                }`
+                              : opponentName}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={onStartOnlineMatch}
+                      className="min-h-[48px] px-6 rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 text-slate-950 font-extrabold text-sm flex items-center justify-center gap-2 shadow-[0_0_24px_rgba(16,185,129,0.28)] cursor-pointer"
+                    >
+                      <span>
+                        {activeGame === 'cricket'
+                          ? cricketTeamMode === '2v2'
+                            ? 'Start 2v2 Live Toss'
+                            : 'Start Live Toss'
+                          : activeGame === 'soccer'
+                            ? soccerTeamMode === '2v2'
+                              ? 'Kick Off 2v2 Soccer'
+                              : 'Kick Off Flick Soccer'
+                            : activeGame === 'dots'
+                              ? dotsTeamMode === '2v2'
+                                ? 'Start 2v2 Dots & Boxes'
+                                : 'Start Dots & Boxes'
+                              : activeGame === 'bricks'
+                                ? bricksTeamMode === '2v2'
+                                  ? 'Start 2v2 Word Bricks'
+                                  : 'Start Word Bricks'
+                                : activeGame === 'sniper3d'
+                                  ? sniper3dTeamMode === '2v2'
+                                    ? 'Deploy 2v2 Sniper 3D'
+                                    : 'Deploy Sniper 3D'
+                                  : activeGame === 'bingo'
+                                    ? `Start ${bingoRows}×${bingoCols} Bingo Pro`
+                                    : ludoMode === '2v2'
+                                      ? 'Start 2v2 Ludo'
+                                      : 'Start Ludo Match'}
+                      </span>
+                    </button>
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-400">
+                    Share the 5-letter code with your friend to unlock the match start button.
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* Join Room View */}
+            {onlineMode === 'join' && (
+              <div className="rounded-xl bg-black/30 border border-white/10 p-4 flex flex-col gap-4">
+                <div className="flex items-center justify-between">
+                  <p className="text-sm font-semibold text-white">Enter 5-Character Room Code</p>
+                  <button
+                    type="button"
+                    onClick={onLeaveRoom}
+                    className="min-h-[34px] px-2.5 rounded-lg text-xs font-medium text-slate-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+                  >
+                    Back
+                  </button>
+                </div>
+
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    onJoinRoom();
+                  }}
+                  className="flex flex-col sm:flex-row gap-2.5"
+                >
+                  <input
+                    type="text"
+                    value={joinCodeInput}
+                    onChange={(e) =>
+                      setJoinCodeInput(
+                        e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5)
+                      )
+                    }
+                    placeholder="E.G. K7M4P"
+                    maxLength={5}
+                    autoCapitalize="characters"
+                    autoComplete="off"
+                    className="h-12 flex-1 px-4 rounded-xl bg-black/45 border border-white/15 focus:border-cyan-400 font-mono text-xl font-bold tracking-[0.26em] text-center sm:text-left text-cyan-200 placeholder:text-slate-600 placeholder:tracking-normal placeholder:text-sm focus:outline-none uppercase"
+                  />
+                  <button
+                    type="submit"
+                    disabled={joinCodeInput.length !== 5 || connectionStatus === 'connecting'}
+                    className="min-h-[48px] px-6 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-45 disabled:pointer-events-none text-slate-950 font-bold text-sm transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    {connectionStatus === 'connecting' ? 'Connecting...' : 'Join Match'}
+                  </button>
+                </form>
+
+                {connectionStatus !== 'idle' && (
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span
+                      className={`inline-flex items-center gap-1.5 font-semibold ${
+                        connectionStatus === 'connected'
+                          ? 'text-emerald-400'
+                          : connectionStatus === 'disconnected'
+                            ? 'text-rose-400'
+                            : 'text-cyan-300'
+                      }`}
+                    >
+                      <span
+                        className={`w-2 h-2 rounded-full ${
+                          connectionStatus === 'connected'
+                            ? 'bg-emerald-400'
+                            : connectionStatus === 'disconnected'
+                              ? 'bg-rose-400'
+                              : 'bg-cyan-400 animate-pulse'
+                        }`}
+                      />
+                      {joinProgressLabel}
+                    </span>
+
+                    {(connectionStatus === 'disconnected' ||
+                      connectionStatus === 'reconnecting') && (
+                      <button
+                        type="button"
+                        onClick={onReconnect}
+                        className="min-h-[34px] px-3 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-cyan-100 font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>Retry</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {connectionStatus === 'connected' && (
+                  <div className="flex flex-col gap-2">
+                    <div className="rounded-xl bg-white/5 border border-white/10 px-3 py-2 text-xs text-slate-300 flex items-center justify-between gap-2">
+                      <span className="text-slate-400">
+                        {activeGame === 'cricket'
+                          ? cricketTeamMode === '2v2'
+                            ? '2v2 Cricket Format'
+                            : 'Cricket Format'
+                          : activeGame === 'soccer'
+                            ? soccerTeamMode === '2v2'
+                              ? '2v2 Flick Soccer'
+                              : 'Flick Soccer Target'
+                            : activeGame === 'dots'
+                              ? dotsTeamMode === '2v2'
+                                ? '2v2 Dots & Boxes'
+                                : 'Dots & Boxes Grid'
+                              : activeGame === 'bricks'
+                                ? bricksTeamMode === '2v2'
+                                  ? '2v2 Word Bricks'
+                                  : 'Word Bricks Mode'
+                                : activeGame === 'sniper3d'
+                                  ? sniper3dTeamMode === '2v2'
+                                    ? '2v2 Wall Sniper 3D'
+                                    : '1v1 Wall Sniper 3D'
+                                  : activeGame === 'bingo'
+                                    ? 'Bingo Pro (Custom Grid)'
+                                    : ludoMode === '2v2'
+                                      ? '2v2 Team Ludo'
+                                      : 'Ludo Setup'}
+                      </span>
+                      <span className="font-semibold text-cyan-200">
+                        {activeGame === 'cricket'
+                          ? `${cricketTeamMode.toUpperCase()} · ${
+                              matchFormat === 'unlimited'
+                                ? `Unlimited · ${maxWickets} ${maxWickets === 1 ? 'Wkt' : 'Wkts'}`
+                                : `${maxOvers} Overs · ${maxWickets} ${maxWickets === 1 ? 'Wkt' : 'Wkts'}`
+                            }`
+                          : activeGame === 'soccer'
+                            ? `${soccerTeamMode === '2v2' ? '2v2 · ' : ''}First to ${soccerTargetGoals} Goals`
+                            : activeGame === 'dots'
+                              ? `${dotsTeamMode === '2v2' ? '2v2 · ' : ''}${dotsGridSize}×${dotsGridSize} (${dotsGridSize * dotsGridSize} sq)`
+                              : activeGame === 'bricks'
+                                ? `${bricksTeamMode === '2v2' ? '2v2 · ' : ''}${bricksWordLength} Letters · ${bricksWordRule === 'dictionary' ? 'Dictionary' : 'Freestyle'}`
+                                : activeGame === 'sniper3d'
+                                  ? `${sniper3dTeamMode.toUpperCase()} · 2 HP · Destructible Walls`
+                                  : activeGame === 'bingo'
+                                    ? `${bingoPlayerCount}P · ${bingoRows}×${bingoCols} (1–${bingoTotalNums}) · Win ${bingoTargetLines}`
+                                    : ludoMode === '2v2'
+                                      ? `2v2 Teams · ${ludoTokensPerPlayer} Tokens`
+                                      : `${ludoPlayerCount} Players · ${ludoTokensPerPlayer} Tokens`}
+                      </span>
+                    </div>
+                    {isCurrentGame2v2 && renderCricketTeamSlots(true)}
+                    {activeGame === 'ludo' && ludoMode === 'ffa' && roomRoster.length > 0 && (
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {roomRoster.map((seat) => {
+                          const meta = LUDO_COLOR_META[seat.color];
+                          return (
+                            <div
+                              key={seat.color}
+                              className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-black/35 border border-white/10 text-xs"
+                            >
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span
+                                  className="w-2.5 h-2.5 rounded-full shrink-0"
+                                  style={{ backgroundColor: meta.hex }}
+                                />
+                                <span className="font-semibold text-white truncate">
+                                  {seat.name}
+                                </span>
+                              </div>
+                              <span
+                                className={`text-[10px] font-semibold shrink-0 ${
+                                  seat.isAI ? 'text-slate-400' : 'text-emerald-300'
+                                }`}
+                              >
+                                {seat.isAI ? 'AI' : seat.isHost ? 'Host' : 'Player'}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {connectionError && (
+                  <p className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/25 rounded-lg px-3 py-2">
+                    {connectionError}
+                  </p>
+                )}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* TAB 3: SOLO AI */}
+        {activeTab === 'solo' && (
+          <section className="rounded-2xl bg-white/5 backdrop-blur-md border border-white/10 p-4 sm:p-5 flex flex-col gap-4">
+            {renderGameQuickSelector(false)}
+
+            {/* AI Difficulty Toggle */}
+            <div className="border-t border-white/10 pt-3">
+              <p className="text-xs font-medium text-slate-400 mb-1.5">AI Difficulty</p>
+              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-black/35 border border-white/10">
+                <button
+                  type="button"
+                  onClick={() => onChangeAiDifficulty('casual')}
+                  className={`min-h-[42px] rounded-lg text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
+                    aiDifficulty === 'casual'
+                      ? 'bg-emerald-500/20 text-emerald-100 border border-emerald-400/50'
+                      : 'text-slate-400 hover:text-white border border-transparent'
+                  }`}
+                >
+                  Casual
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeAiDifficulty('pro')}
+                  className={`min-h-[42px] rounded-lg text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
+                    aiDifficulty === 'pro'
+                      ? 'bg-cyan-500/20 text-cyan-100 border border-cyan-400/50'
+                      : 'text-slate-400 hover:text-white border border-transparent'
+                  }`}
+                >
+                  Pro Adaptive
+                </button>
+              </div>
+            </div>
+
+            {activeGame === 'cricket' ? (
+              <div className="flex flex-col gap-3">
+                {renderTeamModeSelector(cricketTeamMode, onChangeCricketTeamMode, 'solo')}
+
+                <div>
+                  <p className="text-xs font-medium text-slate-400 mb-1.5">Match Format</p>
+                  <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-black/35 border border-white/10">
+                    <button
+                      type="button"
+                      onClick={() => onChangeFormat('unlimited')}
+                      className={`min-h-[42px] px-2 rounded-lg text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
+                        matchFormat === 'unlimited'
+                          ? 'bg-emerald-500/20 text-emerald-100 border border-emerald-400/50'
+                          : 'text-slate-400 hover:text-white border border-transparent'
+                      }`}
+                    >
+                      Unlimited Overs
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onChangeFormat('limited')}
+                      className={`min-h-[42px] px-2 rounded-lg text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
+                        matchFormat === 'limited'
+                          ? 'bg-cyan-500/20 text-cyan-100 border border-cyan-400/50'
+                          : 'text-slate-400 hover:text-white border border-transparent'
+                      }`}
+                    >
+                      Limited Overs
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <p className="text-xs font-medium text-slate-400 mb-1.5">Match Wickets</p>
+                  <div
+                    className={`grid gap-2 ${
+                      matchFormat === 'limited' ? 'grid-cols-4' : 'grid-cols-3'
+                    }`}
+                  >
+                    {wicketOptions.map((w) => (
+                      <button
+                        key={w}
+                        type="button"
+                        onClick={() => onChangeWickets(w)}
+                        className={`min-h-[42px] rounded-xl text-xs sm:text-sm font-semibold border transition-all cursor-pointer ${
+                          maxWickets === w
+                            ? 'bg-emerald-500/20 border-emerald-400 text-emerald-100'
+                            : 'bg-black/30 border-white/10 text-slate-300 hover:border-white/25'
+                        }`}
+                      >
+                        {w} {w === 1 ? 'Wkt' : 'Wkts'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {matchFormat === 'limited' && (
+                  <div>
+                    <p className="text-xs font-medium text-slate-400 mb-1.5">
+                      Overs per Innings (Tie = Super Over)
+                    </p>
+                    <div className="grid grid-cols-3 gap-2">
+                      {oversOptions.map((ov) => (
+                        <button
+                          key={ov}
+                          type="button"
+                          onClick={() => onChangeOvers(ov)}
+                          className={`min-h-[42px] rounded-xl text-xs sm:text-sm font-semibold border transition-all cursor-pointer ${
+                            maxOvers === ov
+                              ? 'bg-cyan-500/20 border-cyan-400 text-cyan-100'
+                              : 'bg-black/30 border-white/10 text-slate-300 hover:border-white/25'
+                          }`}
+                        >
+                          {ov} Overs
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : activeGame === 'soccer' ? (
+              <div className="flex flex-col gap-3">
+                {renderTeamModeSelector(soccerTeamMode, onChangeSoccerTeamMode, 'solo')}
+                <div>
+                  <p className="text-xs font-medium text-slate-400 mb-1.5">Target Goals</p>
+                  <div className="grid grid-cols-2 gap-2">
+                    {([3, 5] as SoccerTargetGoals[]).map((g) => (
+                      <button
+                        key={g}
+                        type="button"
+                        onClick={() => onChangeSoccerGoals(g)}
+                        className={`min-h-[42px] rounded-xl text-xs sm:text-sm font-semibold border transition-all cursor-pointer ${
+                          soccerTargetGoals === g
+                            ? 'bg-emerald-500/20 border-emerald-400 text-emerald-100'
+                            : 'bg-black/30 border-white/10 text-slate-300 hover:border-white/25'
+                        }`}
+                      >
+                        First to {g} Goals
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            ) : activeGame === 'dots' ? (
+              <div className="flex flex-col gap-3">
+                {renderTeamModeSelector(dotsTeamMode, onChangeDotsTeamMode, 'solo')}
+                <div>
+                  <p className="text-xs font-medium text-slate-400 mb-1.5">Grid Size (Boxes)</p>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {([5, 7, 8, 10] as DotsGridSize[]).map((size) => (
+                      <button
+                        key={size}
+                        type="button"
+                        onClick={() => onChangeDotsGridSize(size)}
+                        className={`min-h-[44px] px-2 rounded-xl text-xs font-semibold border transition-all cursor-pointer flex flex-col items-center justify-center ${
+                          dotsGridSize === size
+                            ? 'bg-sky-500/20 border-sky-400 text-sky-100'
+                            : 'bg-black/30 border-white/10 text-slate-300 hover:border-white/25'
+                        }`}
+                      >
+                        <span>
+                          {size}×{size}
+                        </span>
+                        <span className="text-[10px] text-slate-400 font-normal">
+                          {size * size} sq
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            ) : activeGame === 'bricks' ? (
+              <div className="flex flex-col gap-3">
+                {renderTeamModeSelector(bricksTeamMode, onChangeBricksTeamMode, 'solo')}
+                <div>
+                  <p className="text-xs font-medium text-slate-400 mb-1.5">Word Length</p>
+                  <div className="grid grid-cols-5 gap-1.5">
+                    {([4, 5, 6, 7, 8] as WordLength[]).map((len) => (
+                      <button
+                        key={len}
+                        type="button"
+                        onClick={() => onChangeBricksWordLength(len)}
+                        className={`min-h-[42px] px-1 rounded-xl text-xs font-semibold border transition-all cursor-pointer flex flex-col items-center justify-center ${
+                          bricksWordLength === len
+                            ? 'bg-amber-500/20 border-amber-400 text-amber-100'
+                            : 'bg-black/30 border-white/10 text-slate-300 hover:border-white/25'
+                        }`}
+                      >
+                        <span>{len}</span>
+                        <span className="text-[10px] text-slate-400 font-normal">Letters</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <p className="text-xs font-medium text-slate-400 mb-1.5">Word Rule</p>
+                  <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-black/35 border border-white/10">
+                    <button
+                      type="button"
+                      onClick={() => onChangeBricksWordRule('dictionary')}
+                      className={`min-h-[42px] px-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                        bricksWordRule === 'dictionary'
+                          ? 'bg-emerald-500/20 border border-emerald-400/50 text-emerald-100'
+                          : 'text-slate-400 hover:text-white border border-transparent'
+                      }`}
+                    >
+                      Valid Dictionary Only
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onChangeBricksWordRule('freestyle')}
+                      className={`min-h-[42px] px-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                        bricksWordRule === 'freestyle'
+                          ? 'bg-amber-500/20 border border-amber-400/50 text-amber-100'
+                          : 'text-slate-400 hover:text-white border border-transparent'
+                      }`}
+                    >
+                      Freestyle
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : activeGame === 'sniper3d' ? (
+              <div className="flex flex-col gap-3">
+                {renderTeamModeSelector(sniper3dTeamMode, onChangeSniper3dTeamMode, 'solo')}
+                <div className="rounded-xl bg-black/30 border border-purple-400/25 p-3 text-xs text-slate-300 space-y-1">
+                  <p className="font-semibold text-cyan-300">3D Tactical Cover Shooter</p>
+                  <p className="text-slate-400">
+                    5s Move &amp; Hide behind 24 destructible bricks, then sniper aim &amp; breach through blasted wall gaps (2 HP).
+                  </p>
+                </div>
+              </div>
+            ) : activeGame === 'bingo' ? (
+              renderBingoConfigControls('solo')
+            ) : (
+              <div className="flex flex-col gap-3">
+                <div>
+                  <p className="text-xs font-medium text-slate-400 mb-1.5">Ludo Mode</p>
+                  <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-black/35 border border-white/10">
+                    <button
+                      type="button"
+                      onClick={() => onChangeLudoMode('ffa')}
+                      className={`min-h-[42px] px-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                        ludoMode === 'ffa'
+                          ? 'bg-rose-500/20 border border-rose-400/50 text-rose-100'
+                          : 'text-slate-400 hover:text-white border border-transparent'
+                      }`}
+                    >
+                      Free-For-All
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onChangeLudoMode('2v2')}
+                      className={`min-h-[42px] px-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                        ludoMode === '2v2'
+                          ? 'bg-emerald-500/20 border border-emerald-400/50 text-emerald-100'
+                          : 'text-slate-400 hover:text-white border border-transparent'
+                      }`}
+                    >
+                      2v2 Teams
+                    </button>
+                  </div>
+                  {ludoMode === '2v2' && (
+                    <p className="text-[11px] text-cyan-300 mt-1.5 px-1">
+                      Team A (Red {displayName} + Yellow AI) vs Team B (Green + Blue AI)
                     </p>
                   )}
                 </div>
-              )}
-            </div>
 
-            <div className="flex items-center gap-2 text-xs text-slate-400 pt-2 border-t border-white/8">
-              <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-              <span>STUN + TURN relay ICE enabled for cross-network 4G/5G & strict NAT play</span>
-            </div>
-          </section>
-
-          {/* Card 2: Solo vs. Smart AI */}
-          <section className="lg:col-span-5 rounded-2xl bg-slate-900/65 backdrop-blur-xl border border-emerald-500/20 p-5 sm:p-6 flex flex-col justify-between gap-5">
-            <div className="flex flex-col gap-4">
-              <div>
-                <div className="flex items-center gap-2 text-emerald-300 text-xs font-semibold tracking-wide">
-                  <Sparkles className="w-4 h-4" />
-                  <span>Offline Practice & Challenge</span>
-                </div>
-                <h2 className="font-display text-2xl font-bold text-white mt-1">
-                  Solo vs. Smart AI
-                </h2>
-                <p className="text-sm text-slate-300 mt-1 leading-relaxed">
-                  Play an instant match against a pattern-adaptive AI that reads your habits.
-                </p>
-              </div>
-
-              {/* AI Difficulty Toggle */}
-              <div>
-                <p className="text-xs font-medium text-slate-400 mb-2">AI Difficulty</p>
-                <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-950/70 border border-white/10">
-                  <button
-                    type="button"
-                    onClick={() => onChangeAiDifficulty('casual')}
-                    className={`min-h-[44px] rounded-lg text-sm font-semibold transition-all cursor-pointer ${
-                      aiDifficulty === 'casual'
-                        ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/40'
-                        : 'text-slate-400 hover:text-white border border-transparent'
-                    }`}
-                  >
-                    Casual
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onChangeAiDifficulty('pro')}
-                    className={`min-h-[44px] rounded-lg text-sm font-semibold transition-all cursor-pointer ${
-                      aiDifficulty === 'pro'
-                        ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/40'
-                        : 'text-slate-400 hover:text-white border border-transparent'
-                    }`}
-                  >
-                    Pro Adaptive
-                  </button>
-                </div>
-              </div>
-
-              {activeGame === 'cricket' ? (
-                <>
-                  {/* Team Mode Selector (1v1 vs 2v2) */}
+                {ludoMode === 'ffa' && (
                   <div>
-                    <p className="text-xs font-medium text-slate-400 mb-2">Team Mode</p>
-                    <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-950/70 border border-white/10">
-                      <button
-                        type="button"
-                        onClick={() => onChangeCricketTeamMode('1v1')}
-                        className={`min-h-[42px] px-2 rounded-lg text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
-                          cricketTeamMode === '1v1'
-                            ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/40'
-                            : 'text-slate-400 hover:text-white border border-transparent'
-                        }`}
-                      >
-                        1v1 Duel
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onChangeCricketTeamMode('2v2')}
-                        className={`min-h-[42px] px-2 rounded-lg text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
-                          cricketTeamMode === '2v2'
-                            ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/40'
-                            : 'text-slate-400 hover:text-white border border-transparent'
-                        }`}
-                      >
-                        2v2 Teams
-                      </button>
-                    </div>
-                    {cricketTeamMode === '2v2' && (
-                      <p className="text-[11px] text-cyan-300 mt-1.5 px-1">
-                        {playerName || 'You'} + AI Partner vs. AI Bot 1 + AI Bot 2
-                      </p>
-                    )}
-                  </div>
-
-                  {/* Format Selector */}
-                  <div>
-                    <p className="text-xs font-medium text-slate-400 mb-2">Match Format</p>
-                    <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-950/70 border border-white/10">
-                      <button
-                        type="button"
-                        onClick={() => onChangeFormat('unlimited')}
-                        className={`min-h-[44px] px-2 rounded-lg text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
-                          matchFormat === 'unlimited'
-                            ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/40'
-                            : 'text-slate-400 hover:text-white border border-transparent'
-                        }`}
-                      >
-                        Unlimited Overs
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onChangeFormat('limited')}
-                        className={`min-h-[44px] px-2 rounded-lg text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
-                          matchFormat === 'limited'
-                            ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/40'
-                            : 'text-slate-400 hover:text-white border border-transparent'
-                        }`}
-                      >
-                        Limited Overs
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Wickets Selector */}
-                  <div>
-                    <p className="text-xs font-medium text-slate-400 mb-2">Match Wickets</p>
-                    <div
-                      className={`grid gap-2 ${
-                        matchFormat === 'limited' ? 'grid-cols-4' : 'grid-cols-3'
-                      }`}
-                    >
-                      {wicketOptions.map((w) => (
+                    <p className="text-xs font-medium text-slate-400 mb-1.5">
+                      Players (1 You + {ludoPlayerCount - 1} AI Bots)
+                    </p>
+                    <div className="grid grid-cols-3 gap-2">
+                      {([2, 3, 4] as LudoPlayerCount[]).map((count) => (
                         <button
-                          key={w}
+                          key={count}
                           type="button"
-                          onClick={() => onChangeWickets(w)}
-                          className={`min-h-[44px] rounded-xl text-xs sm:text-sm font-semibold border transition-all cursor-pointer ${
-                            maxWickets === w
-                              ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
-                              : 'bg-slate-950/60 border-white/10 text-slate-300 hover:border-white/25'
+                          onClick={() => onChangeLudoPlayerCount(count)}
+                          className={`min-h-[42px] px-2 rounded-xl text-xs font-semibold border transition-all cursor-pointer flex flex-col items-center justify-center ${
+                            ludoPlayerCount === count
+                              ? 'bg-rose-500/20 border-rose-400 text-rose-100'
+                              : 'bg-black/30 border-white/10 text-slate-300 hover:border-white/25'
                           }`}
                         >
-                          {w} {w === 1 ? 'Wkt' : 'Wkts'}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Overs Selector (Limited Overs only) */}
-                  {matchFormat === 'limited' && (
-                    <div>
-                      <p className="text-xs font-medium text-slate-400 mb-2">
-                        Overs per Innings (Tie = Super Over)
-                      </p>
-                      <div className="grid grid-cols-3 gap-2">
-                        {oversOptions.map((ov) => (
-                          <button
-                            key={ov}
-                            type="button"
-                            onClick={() => onChangeOvers(ov)}
-                            className={`min-h-[44px] rounded-xl text-xs sm:text-sm font-semibold border transition-all cursor-pointer ${
-                              maxOvers === ov
-                                ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
-                                : 'bg-slate-950/60 border-white/10 text-slate-300 hover:border-white/25'
-                            }`}
-                          >
-                            {ov} Overs
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </>
-              ) : activeGame === 'soccer' ? (
-                <div className="flex flex-col gap-3">
-                  {renderTeamModeSelector(soccerTeamMode, onChangeSoccerTeamMode, 'solo')}
-                  <div>
-                    <p className="text-xs font-medium text-slate-400 mb-2">Target Goals</p>
-                    <div className="grid grid-cols-2 gap-2">
-                      {([3, 5] as SoccerTargetGoals[]).map((g) => (
-                        <button
-                          key={g}
-                          type="button"
-                          onClick={() => onChangeSoccerGoals(g)}
-                          className={`min-h-[44px] rounded-xl text-xs sm:text-sm font-semibold border transition-all cursor-pointer ${
-                            soccerTargetGoals === g
-                              ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
-                              : 'bg-slate-950/60 border-white/10 text-slate-300 hover:border-white/25'
-                          }`}
-                        >
-                          First to {g} Goals
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              ) : activeGame === 'dots' ? (
-                <div className="flex flex-col gap-3">
-                  {renderTeamModeSelector(dotsTeamMode, onChangeDotsTeamMode, 'solo')}
-                  <div>
-                    <p className="text-xs font-medium text-slate-400 mb-2">Grid Size (Boxes)</p>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                      {([5, 7, 8, 10] as DotsGridSize[]).map((size) => (
-                        <button
-                          key={size}
-                          type="button"
-                          onClick={() => onChangeDotsGridSize(size)}
-                          className={`min-h-[46px] px-2 rounded-xl text-xs font-semibold border transition-all cursor-pointer flex flex-col items-center justify-center ${
-                            dotsGridSize === size
-                              ? 'bg-sky-500/20 border-sky-400 text-sky-200'
-                              : 'bg-slate-950/60 border-white/10 text-slate-300 hover:border-white/25'
-                          }`}
-                        >
-                          <span>{size}×{size}</span>
+                          <span>{count} Players</span>
                           <span className="text-[10px] text-slate-400 font-normal">
-                            {size * size} sq
+                            {count - 1} AI {count - 1 === 1 ? 'Bot' : 'Bots'}
                           </span>
                         </button>
                       ))}
                     </div>
                   </div>
-                </div>
-              ) : activeGame === 'bricks' ? (
-                <div className="flex flex-col gap-3">
-                  {renderTeamModeSelector(bricksTeamMode, onChangeBricksTeamMode, 'solo')}
-                  <div>
-                    <p className="text-xs font-medium text-slate-400 mb-2">Word Length</p>
-                    <div className="grid grid-cols-5 gap-1.5">
-                      {([4, 5, 6, 7, 8] as WordLength[]).map((len) => (
-                        <button
-                          key={len}
-                          type="button"
-                          onClick={() => onChangeBricksWordLength(len)}
-                          className={`min-h-[44px] px-1 rounded-xl text-xs font-semibold border transition-all cursor-pointer flex flex-col items-center justify-center ${
-                            bricksWordLength === len
-                              ? 'bg-amber-500/20 border-amber-400 text-amber-200'
-                              : 'bg-slate-950/60 border-white/10 text-slate-300 hover:border-white/25'
-                          }`}
-                        >
-                          <span>{len}</span>
-                          <span className="text-[10px] text-slate-400 font-normal">Letters</span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
+                )}
 
-                  <div>
-                    <p className="text-xs font-medium text-slate-400 mb-2">Word Rule</p>
-                    <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-950/70 border border-white/10">
-                      <button
-                        type="button"
-                        onClick={() => onChangeBricksWordRule('dictionary')}
-                        className={`min-h-[42px] px-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                          bricksWordRule === 'dictionary'
-                            ? 'bg-emerald-500/20 border border-emerald-400/40 text-emerald-200'
-                            : 'text-slate-400 hover:text-white border border-transparent'
-                        }`}
-                      >
-                        Valid Dictionary Only
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onChangeBricksWordRule('freestyle')}
-                        className={`min-h-[42px] px-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                          bricksWordRule === 'freestyle'
-                            ? 'bg-amber-500/20 border border-amber-400/40 text-amber-200'
-                            : 'text-slate-400 hover:text-white border border-transparent'
-                        }`}
-                      >
-                        Freestyle
-                      </button>
-                    </div>
+                <div>
+                  <p className="text-xs font-medium text-slate-400 mb-1.5">Tokens per Player</p>
+                  <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-black/35 border border-white/10">
+                    <button
+                      type="button"
+                      onClick={() => onChangeLudoTokensPerPlayer(4)}
+                      className={`min-h-[42px] px-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                        ludoTokensPerPlayer === 4
+                          ? 'bg-rose-500/20 border border-rose-400/50 text-rose-100'
+                          : 'text-slate-400 hover:text-white border border-transparent'
+                      }`}
+                    >
+                      Classic 4 Tokens
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onChangeLudoTokensPerPlayer(2)}
+                      className={`min-h-[42px] px-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                        ludoTokensPerPlayer === 2
+                          ? 'bg-amber-500/20 border border-amber-400/50 text-amber-100'
+                          : 'text-slate-400 hover:text-white border border-transparent'
+                      }`}
+                    >
+                      Quick 2 Tokens
+                    </button>
                   </div>
                 </div>
-              ) : activeGame === 'sniper3d' ? (
-                <div className="flex flex-col gap-3">
-                  {renderTeamModeSelector(sniper3dTeamMode, onChangeSniper3dTeamMode, 'solo')}
-                  <div className="rounded-xl bg-slate-950/70 border border-purple-400/25 p-3 text-xs text-slate-300 space-y-1">
-                    <p className="font-semibold text-cyan-300">3D Tactical Cover Shooter</p>
-                    <p className="text-slate-400">
-                      5s Move &amp; Hide behind 24 destructible bricks, then sniper aim &amp; breach through blasted wall gaps (2 HP).
-                    </p>
-                  </div>
-                </div>
-              ) : activeGame === 'bingo' ? (
-                renderBingoConfigControls('solo')
-              ) : (
-                <div className="flex flex-col gap-3">
-                  <div>
-                    <p className="text-xs font-medium text-slate-400 mb-2">Ludo Mode</p>
-                    <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-950/70 border border-white/10">
-                      <button
-                        type="button"
-                        onClick={() => onChangeLudoMode('ffa')}
-                        className={`min-h-[42px] px-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                          ludoMode === 'ffa'
-                            ? 'bg-rose-500/20 border border-rose-400/40 text-rose-200'
-                            : 'text-slate-400 hover:text-white border border-transparent'
-                        }`}
-                      >
-                        Free-For-All
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onChangeLudoMode('2v2')}
-                        className={`min-h-[42px] px-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                          ludoMode === '2v2'
-                            ? 'bg-emerald-500/20 border border-emerald-400/40 text-emerald-200'
-                            : 'text-slate-400 hover:text-white border border-transparent'
-                        }`}
-                      >
-                        2v2 Teams
-                      </button>
-                    </div>
-                    {ludoMode === '2v2' && (
-                      <p className="text-[11px] text-cyan-300 mt-1.5 px-1">
-                        Team A (Red {playerName || 'You'} + Yellow AI) vs Team B (Green + Blue AI)
-                      </p>
-                    )}
-                  </div>
-
-                  {ludoMode === 'ffa' && (
-                    <div>
-                      <p className="text-xs font-medium text-slate-400 mb-2">
-                        Players (1 You + {ludoPlayerCount - 1} AI Bots)
-                      </p>
-                      <div className="grid grid-cols-3 gap-2">
-                        {([2, 3, 4] as LudoPlayerCount[]).map((count) => (
-                          <button
-                            key={count}
-                            type="button"
-                            onClick={() => onChangeLudoPlayerCount(count)}
-                            className={`min-h-[44px] px-2 rounded-xl text-xs font-semibold border transition-all cursor-pointer flex flex-col items-center justify-center ${
-                              ludoPlayerCount === count
-                                ? 'bg-rose-500/20 border-rose-400 text-rose-200'
-                                : 'bg-slate-950/60 border-white/10 text-slate-300 hover:border-white/25'
-                            }`}
-                          >
-                            <span>{count} Players</span>
-                            <span className="text-[10px] text-slate-400 font-normal">
-                              {count - 1} AI {count - 1 === 1 ? 'Bot' : 'Bots'}
-                            </span>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  <div>
-                    <p className="text-xs font-medium text-slate-400 mb-2">Tokens per Player</p>
-                    <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-950/70 border border-white/10">
-                      <button
-                        type="button"
-                        onClick={() => onChangeLudoTokensPerPlayer(4)}
-                        className={`min-h-[42px] px-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                          ludoTokensPerPlayer === 4
-                            ? 'bg-rose-500/20 border border-rose-400/40 text-rose-200'
-                            : 'text-slate-400 hover:text-white border border-transparent'
-                        }`}
-                      >
-                        Classic 4 Tokens
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onChangeLudoTokensPerPlayer(2)}
-                        className={`min-h-[42px] px-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                          ludoTokensPerPlayer === 2
-                            ? 'bg-amber-500/20 border border-amber-400/40 text-amber-200'
-                            : 'text-slate-400 hover:text-white border border-transparent'
-                        }`}
-                      >
-                        Quick 2 Tokens
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
+              </div>
+            )}
 
             <button
               type="button"
               onClick={onStartSoloMatch}
-              className="min-h-[54px] w-full px-5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-sm flex items-center justify-center gap-2 shadow-[0_0_24px_rgba(16,185,129,0.24)] active:scale-[0.98] transition-all cursor-pointer"
+              className="min-h-[52px] w-full px-5 rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 text-slate-950 font-extrabold text-sm flex items-center justify-center gap-2 shadow-[0_0_24px_rgba(16,185,129,0.26)] active:scale-[0.98] transition-all cursor-pointer"
             >
-              <Swords className="w-4 h-4" />
+              <Bot className="w-4 h-4" />
               <span>
                 {activeGame === 'cricket'
                   ? cricketTeamMode === '2v2'
@@ -1866,19 +2033,19 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                   : activeGame === 'soccer'
                     ? soccerTeamMode === '2v2'
                       ? 'Play Solo 2v2 Soccer'
-                      : 'Play Flick Soccer AI'
+                      : 'Play Solo Soccer'
                     : activeGame === 'dots'
                       ? dotsTeamMode === '2v2'
                         ? 'Play Solo 2v2 Dots'
-                        : 'Play Dots & Boxes AI'
+                        : 'Play Solo Dots & Boxes'
                       : activeGame === 'bricks'
                         ? bricksTeamMode === '2v2'
                           ? 'Play Solo 2v2 Bricks'
-                          : 'Play Word Bricks AI'
+                          : 'Play Solo Word Bricks'
                         : activeGame === 'sniper3d'
                           ? sniper3dTeamMode === '2v2'
-                            ? 'Deploy Solo 2v2 Sniper 3D'
-                            : 'Deploy Sniper 3D AI'
+                            ? 'Play Solo 2v2 Sniper 3D'
+                            : 'Play Solo Sniper 3D'
                           : activeGame === 'bingo'
                             ? `Play Solo ${bingoRows}×${bingoCols} Bingo Pro`
                             : ludoMode === '2v2'
@@ -1887,20 +2054,142 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
               </span>
             </button>
           </section>
-        </div>
+        )}
       </main>
+
+      {/* 4. Slim Pinned Bottom Status Bar */}
+      <footer className="relative z-20 shrink-0 w-full max-w-3xl mx-auto px-3 sm:px-5 pt-1 pb-2.5">
+        <div className="rounded-2xl bg-white/5 backdrop-blur-md border border-white/10 px-3 py-2 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span className="text-[11px] sm:text-xs font-medium text-slate-300 truncate">
+              STUN + TURN Active • Low Latency P2P
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowRules(true)}
+            className="min-h-[32px] px-3 rounded-full bg-white/8 hover:bg-cyan-500/15 border border-white/15 hover:border-cyan-400/45 text-[11px] sm:text-xs font-semibold text-cyan-200 flex items-center gap-1 transition-all cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <HelpCircle className="w-3.5 h-3.5 text-cyan-400" />
+            <span>Rules</span>
+          </button>
+        </div>
+      </footer>
+
+      {/* Quick Game Launch Sheet (Online Room vs Solo AI) */}
+      {sheetGameMeta && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-3 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Launch ${sheetGameMeta.title}`}
+          onClick={() => setLaunchSheetGame(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-sm rounded-2xl bg-[#0d1322]/95 backdrop-blur-xl border border-white/15 ${sheetGameMeta.borderAccent} border-l-4 p-5 shadow-2xl flex flex-col gap-4`}
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div
+                  className={`w-11 h-11 rounded-xl border flex items-center justify-center shrink-0 ${sheetGameMeta.iconBg}`}
+                >
+                  <sheetGameMeta.Icon className={`w-5 h-5 ${sheetGameMeta.iconColor}`} />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="font-display text-lg font-extrabold text-white truncate">
+                    {sheetGameMeta.title}
+                  </h3>
+                  <p className="text-xs text-slate-400 truncate">{sheetGameMeta.subtitle}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLaunchSheetGame(null)}
+                aria-label="Close"
+                className="min-h-[38px] min-w-[38px] rounded-xl bg-white/5 hover:bg-white/10 flex items-center justify-center text-slate-300 cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => handleQuickLaunchTab('online')}
+                className="min-h-[50px] rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 text-slate-950 font-extrabold text-xs sm:text-sm flex items-center justify-center gap-1.5 cursor-pointer transition-all"
+              >
+                <Globe className="w-4 h-4" />
+                <span>Online Room</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleQuickLaunchTab('solo')}
+                className="min-h-[50px] rounded-xl bg-white/10 hover:bg-white/15 border border-purple-400/50 text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 cursor-pointer transition-all"
+              >
+                <Bot className="w-4 h-4 text-purple-300" />
+                <span>Solo AI</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Player Name Edit Modal */}
+      {showNameModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Edit Player Name"
+        >
+          <div className="w-full max-w-sm rounded-2xl bg-[#0d1322]/95 backdrop-blur-xl border border-cyan-400/30 p-5 shadow-2xl flex flex-col gap-4">
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-lg font-extrabold text-white">Your Player Name</h3>
+              {playerName.trim() && (
+                <button
+                  type="button"
+                  onClick={() => setShowNameModal(false)}
+                  aria-label="Close"
+                  className="min-h-[36px] min-w-[36px] rounded-xl bg-white/5 hover:bg-white/10 flex items-center justify-center text-slate-300 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+            <form onSubmit={handleNameSubmit} className="flex flex-col gap-3">
+              <input
+                type="text"
+                value={nameDraft}
+                onChange={(e) => setNameDraft(e.target.value)}
+                placeholder="Enter your name"
+                maxLength={16}
+                autoFocus
+                className="h-12 px-4 rounded-xl bg-black/45 border border-cyan-400/40 text-sm font-semibold text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-cyan-400/40"
+              />
+              <button
+                type="submit"
+                className="min-h-[46px] rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 text-slate-950 font-extrabold text-sm cursor-pointer"
+              >
+                Save Name
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Rules Modal */}
       {showRules && (
         <div
-          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
           aria-label="Game Rules"
         >
-          <div className="w-full max-w-md rounded-2xl bg-slate-900 border border-white/15 p-5 sm:p-6 shadow-2xl flex flex-col gap-4">
+          <div className="w-full max-w-md rounded-2xl bg-[#0d1322]/95 backdrop-blur-xl border border-white/15 p-5 sm:p-6 shadow-2xl flex flex-col gap-4 max-h-[85dvh] overflow-y-auto">
             <div className="flex items-center justify-between">
-              <h3 className="font-display text-xl font-bold text-white">
+              <h3 className="font-display text-lg sm:text-xl font-bold text-white">
                 {activeGame === 'cricket'
                   ? 'Hand Cricket Rules (0–6)'
                   : activeGame === 'soccer'
@@ -1919,7 +2208,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                 type="button"
                 onClick={() => setShowRules(false)}
                 aria-label="Close rules"
-                className="min-h-[44px] min-w-[44px] rounded-xl bg-white/5 hover:bg-white/10 flex items-center justify-center text-slate-300 cursor-pointer"
+                className="min-h-[40px] min-w-[40px] rounded-xl bg-white/5 hover:bg-white/10 flex items-center justify-center text-slate-300 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -2039,7 +2328,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
             <button
               type="button"
               onClick={() => setShowRules(false)}
-              className="min-h-[48px] w-full rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-sm cursor-pointer"
+              className="min-h-[46px] w-full rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 text-slate-950 font-extrabold text-sm cursor-pointer"
             >
               Got It
             </button>
@@ -2055,7 +2344,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
           aria-modal="true"
           aria-label="Team Swap Request"
         >
-          <div className="w-full max-w-sm rounded-2xl bg-slate-900 border border-amber-400/40 p-5 shadow-2xl flex flex-col gap-4">
+          <div className="w-full max-w-sm rounded-2xl bg-[#0d1322]/95 backdrop-blur-xl border border-amber-400/40 p-5 shadow-2xl flex flex-col gap-4">
             <div>
               <p className="text-xs font-semibold text-amber-300 uppercase tracking-wider">
                 Team Swap Request
@@ -2072,7 +2361,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
               <button
                 type="button"
                 onClick={() => onRespondSwapRequest(false)}
-                className="min-h-[46px] rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/10 text-slate-200 font-semibold text-sm cursor-pointer"
+                className="min-h-[46px] rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-slate-200 font-semibold text-sm cursor-pointer"
               >
                 Decline
               </button>
@@ -2087,12 +2376,13 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
           </div>
         </div>
       )}
+
       <NetworkDiagnosticsModal
         open={showDiagnostics}
         onClose={() => setShowDiagnostics(false)}
         connectedPeersCount={connectedPeersCount}
         roomRoster={roomRoster}
-        onMeasureLiveRoomPings={onMeasureLiveRoomPings}
+        onMeasureLiveRoomPings={handleMeasurePings}
       />
     </div>
   );
