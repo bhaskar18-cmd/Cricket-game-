@@ -6,11 +6,9 @@ import {
   Eraser,
   Eye,
   Flame,
-  Home,
   Lock,
   MessageSquare,
   RefreshCw,
-  RotateCcw,
   Send,
   Shuffle,
   Sparkles,
@@ -22,6 +20,7 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
+import { PostMatchActions } from './PostMatchActions';
 import {
   BRICKS_QUICK_REACTIONS,
   BricksMatchState,
@@ -61,6 +60,8 @@ interface WordBricksArenaProps {
   onSmashBrick: (brickIndex: number, side: PlayerSide) => void;
   onGuessWord: (guess: string, side: PlayerSide) => void;
   onRematch: () => void;
+  onChangeSettings?: () => void;
+  onBackToLobby?: () => void;
   onAskForTurn?: () => void;
   onPlayAITurn?: () => void;
   // Shared live chat
@@ -87,6 +88,8 @@ export const WordBricksArena: React.FC<WordBricksArenaProps> = ({
   onSmashBrick,
   onGuessWord,
   onRematch,
+  onChangeSettings,
+  onBackToLobby,
   onAskForTurn,
   onPlayAITurn,
   messages,
@@ -1324,80 +1327,68 @@ export const WordBricksArena: React.FC<WordBricksArenaProps> = ({
       {/* Post-Match Winner Modal */}
       {match.phase === 'MATCH_OVER' && (
         <div
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-3 sm:p-4 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
           role="dialog"
           aria-modal="true"
           aria-label="Word Bricks Match Summary"
         >
-          <div className="w-full max-w-md rounded-3xl bg-slate-900/95 border border-white/15 p-5 sm:p-6 shadow-2xl flex flex-col gap-4">
-            <div className="text-center flex flex-col items-center gap-2">
-              <div
-                className={`w-14 h-14 rounded-2xl flex items-center justify-center border ${
-                  didLocalWin
-                    ? 'bg-emerald-500/20 border-emerald-400/45 text-emerald-300 shadow-[0_0_28px_rgba(16,185,129,0.25)]'
-                    : 'bg-amber-500/15 border-amber-400/35 text-amber-300'
-                }`}
-              >
-                <Trophy className="w-7 h-7" />
-              </div>
-              <p className="text-xs font-semibold tracking-wide text-slate-400">
-                {match.winReason === 'WORD_GUESSED'
-                  ? 'Clutch Word Guess!'
-                  : `All ${match.wordLength} Letters Uncovered`}
-              </p>
-              <h2 className="font-display text-2xl sm:text-3xl font-extrabold text-white">
-                {didLocalWin ? 'Victory!' : `${opponentName} Wins`}
-              </h2>
-            </div>
-
-            {/* Revealed Secret Words */}
-            <div className="grid grid-cols-2 gap-2.5">
-              <div className="rounded-xl bg-slate-950/75 border border-cyan-400/25 p-3 text-center">
-                <p className="text-[11px] text-slate-400 truncate">Your Secret Word</p>
-                <p className="font-mono text-base sm:text-lg font-extrabold tracking-widest text-cyan-300 mt-0.5">
-                  {localFinalWord || '—'}
+          <div className="w-full max-w-md max-h-[90dvh] overflow-hidden rounded-3xl bg-[#0d1322]/92 backdrop-blur-2xl border border-white/15 p-5 sm:p-6 shadow-2xl flex flex-col gap-4">
+            <div className="flex-1 min-h-0 overflow-y-auto flex flex-col gap-4">
+              <div className="text-center flex flex-col items-center gap-2">
+                <div
+                  className={`w-14 h-14 rounded-2xl flex items-center justify-center border ${
+                    didLocalWin
+                      ? 'bg-emerald-500/20 border-emerald-400/45 text-emerald-300 shadow-[0_0_28px_rgba(16,185,129,0.25)]'
+                      : 'bg-amber-500/15 border-amber-400/35 text-amber-300'
+                  }`}
+                >
+                  <Trophy className="w-7 h-7" />
+                </div>
+                <p className="text-xs font-semibold tracking-wide text-slate-400">
+                  {match.winReason === 'WORD_GUESSED'
+                    ? 'Clutch Word Guess!'
+                    : `All ${match.wordLength} Letters Uncovered`}
                 </p>
+                <h2 className="font-display text-2xl sm:text-3xl font-extrabold text-white">
+                  {didLocalWin ? 'Victory!' : `${opponentName} Wins`}
+                </h2>
               </div>
-              <div className="rounded-xl bg-slate-950/75 border border-amber-400/25 p-3 text-center">
-                <p className="text-[11px] text-slate-400 truncate">{opponentName}&apos;s Word</p>
-                <p className="font-mono text-base sm:text-lg font-extrabold tracking-widest text-amber-300 mt-0.5">
-                  {opponentFinalWord || '—'}
-                </p>
+
+              {/* Revealed Secret Words */}
+              <div className="grid grid-cols-2 gap-2.5">
+                <div className="rounded-xl bg-black/35 border border-cyan-400/25 p-3 text-center">
+                  <p className="text-[11px] text-slate-400 truncate">Your Secret Word</p>
+                  <p className="font-mono text-base sm:text-lg font-extrabold tracking-widest text-cyan-300 mt-0.5">
+                    {localFinalWord || '—'}
+                  </p>
+                </div>
+                <div className="rounded-xl bg-black/35 border border-amber-400/25 p-3 text-center">
+                  <p className="text-[11px] text-slate-400 truncate">{opponentName}&apos;s Word</p>
+                  <p className="font-mono text-base sm:text-lg font-extrabold tracking-widest text-amber-300 mt-0.5">
+                    {opponentFinalWord || '—'}
+                  </p>
+                </div>
               </div>
             </div>
 
-            {isOnline && opponentRematchReady && !localRematchReady && (
-              <p className="text-xs text-center font-semibold text-emerald-300 bg-emerald-500/10 border border-emerald-400/30 rounded-xl py-2 px-3">
-                {opponentName} wants a rematch! Tap Play Again.
-              </p>
-            )}
-
-            <div className="flex flex-col gap-2.5">
-              <button
-                type="button"
-                onClick={onRematch}
-                disabled={isOnline && localRematchReady}
-                className="min-h-[50px] w-full px-4 rounded-xl bg-gradient-to-r from-amber-400 to-orange-500 hover:from-amber-300 hover:to-orange-400 disabled:opacity-60 text-slate-950 font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <RotateCcw className="w-4 h-4" />
-                <span>
-                  {isOnline && localRematchReady
-                    ? is2v2
-                      ? `Waiting for Players (${readyCount}/${humanPlayersCount})`
-                      : 'Waiting for Opponent...'
-                    : 'Play Again (Rematch)'}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={onExit}
-                className="min-h-[46px] w-full px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/10 text-slate-200 font-semibold text-xs sm:text-sm flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <Home className="w-4 h-4" />
-                <span>Return to Lobby</span>
-              </button>
-            </div>
+            <PostMatchActions
+              onPlayAgain={onRematch}
+              onChangeSettings={onChangeSettings ?? onExit}
+              onBackToLobby={onBackToLobby ?? onExit}
+              isOnline={isOnline}
+              waitingForRematch={localRematchReady}
+              waitingLabel={
+                is2v2
+                  ? `Waiting (${readyCount}/${humanPlayersCount})...`
+                  : 'Waiting for Opponent...'
+              }
+              rematchHint={
+                opponentRematchReady
+                  ? `${opponentName} wants a rematch! Tap Play Again.`
+                  : null
+              }
+              primaryGradientClass="from-amber-400 to-orange-500"
+            />
           </div>
         </div>
       )}

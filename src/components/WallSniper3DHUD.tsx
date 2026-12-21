@@ -2,8 +2,6 @@ import React from 'react';
 import {
   Crosshair,
   Heart,
-  Home,
-  RotateCcw,
   Skull,
   Smartphone,
   Target,
@@ -16,6 +14,7 @@ import {
 } from '../types/game';
 import { ProjectedHitMarker } from '../types/wallSniper3d';
 import { wallSniper3DAudio } from '../utils/wallSniper3dAudio';
+import { PostMatchActions } from './PostMatchActions';
 import { Sniper3DLocalHudTelemetry } from './WallSniper3DCanvas';
 import { TeamTurnBanner } from './TeamTurnBanner';
 import { VirtualJoystick } from './VirtualJoystick';
@@ -39,6 +38,8 @@ interface WallSniper3DHUDProps {
   onAskForTurn?: () => void;
   onPlayAITurn?: () => void;
   onRematch: () => void;
+  onChangeSettings?: () => void;
+  onBackToLobby?: () => void;
   onExit: () => void;
 }
 
@@ -95,6 +96,8 @@ export const WallSniper3DHUD: React.FC<WallSniper3DHUDProps> = ({
   onAskForTurn,
   onPlayAITurn,
   onRematch,
+  onChangeSettings,
+  onBackToLobby,
   onExit,
 }) => {
   const teamAUnits = match.soldiers.filter((u) => u.team === 'A');
@@ -484,12 +487,13 @@ export const WallSniper3DHUD: React.FC<WallSniper3DHUDProps> = ({
       {/* VICTORY / DEFEAT MODAL (Phase === MATCH_OVER) */}
       {match.phase === 'MATCH_OVER' && match.winnerTeam && (
         <div
-          className="pointer-events-auto absolute inset-0 z-30 flex items-center justify-center bg-slate-950/88 p-4"
+          className="pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-md p-3 sm:p-4 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
           role="dialog"
           aria-modal="true"
           aria-labelledby="ws3d-victory-title"
         >
-          <div className="w-full max-w-md rounded-2xl border border-cyan-400/40 bg-slate-900 p-5 sm:p-6 shadow-[0_24px_70px_-15px_rgba(34,211,238,0.4)]">
+          <div className="w-full max-w-md max-h-[90dvh] overflow-hidden rounded-3xl border border-cyan-400/35 bg-[#0d1322]/92 backdrop-blur-2xl p-5 sm:p-6 shadow-[0_24px_70px_-15px_rgba(34,211,238,0.4)] flex flex-col gap-4">
+            <div className="flex-1 min-h-0 overflow-y-auto">
             <div className="text-center">
               <p
                 className={`text-xs font-bold tracking-wider uppercase ${
@@ -565,41 +569,35 @@ export const WallSniper3DHUD: React.FC<WallSniper3DHUDProps> = ({
               })}
             </div>
 
-            {match.mode === 'online' && requiredHumans.length > 1 && (
-              <p className="mt-3 text-center text-xs font-medium text-cyan-300">
-                Rematch Ready: {readyHumanCount}/{requiredHumans.length} Players
-              </p>
-            )}
-
-            <div className="mt-4 flex flex-col gap-2 sm:flex-row">
-              <button
-                type="button"
-                disabled={localRematchReady && match.mode === 'online'}
-                onClick={() => {
-                  wallSniper3DAudio.playPhaseTransition();
-                  onRematch();
-                }}
-                className="flex min-h-[46px] flex-1 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-cyan-400 to-purple-500 px-5 py-2.5 text-sm font-extrabold text-slate-950 shadow-[0_0_24px_-4px_rgba(34,211,238,0.55)] transition-transform hover:brightness-110 active:scale-[0.98] disabled:opacity-60 cursor-pointer"
-              >
-                <RotateCcw className="h-4 w-4" aria-hidden="true" />
-                <span>
-                  {localRematchReady && match.mode === 'online'
-                    ? 'Waiting for Players...'
-                    : 'Rematch'}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  wallSniper3DAudio.playUiTap();
-                  onExit();
-                }}
-                className="flex min-h-[46px] items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-sm font-semibold text-slate-200 transition-colors hover:border-slate-500 hover:text-white cursor-pointer"
-              >
-                <Home className="h-4 w-4" aria-hidden="true" />
-                <span>Return to Lobby</span>
-              </button>
             </div>
+
+            <PostMatchActions
+              onPlayAgain={() => {
+                wallSniper3DAudio.playPhaseTransition();
+                onRematch();
+              }}
+              onChangeSettings={() => {
+                wallSniper3DAudio.playUiTap();
+                (onChangeSettings ?? onExit)();
+              }}
+              onBackToLobby={() => {
+                wallSniper3DAudio.playUiTap();
+                (onBackToLobby ?? onExit)();
+              }}
+              isOnline={match.mode === 'online'}
+              waitingForRematch={localRematchReady}
+              waitingLabel={
+                requiredHumans.length > 1
+                  ? `Waiting (${readyHumanCount}/${requiredHumans.length} Ready)...`
+                  : 'Waiting for Opponent...'
+              }
+              rematchHint={
+                requiredHumans.length > 1 && readyHumanCount > 0 && !localRematchReady
+                  ? `Rematch Ready: ${readyHumanCount}/${requiredHumans.length} Players`
+                  : null
+              }
+              primaryGradientClass="from-cyan-400 to-purple-500"
+            />
           </div>
         </div>
       )}

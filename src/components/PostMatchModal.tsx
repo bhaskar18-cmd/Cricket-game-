@@ -1,5 +1,5 @@
 import React from 'react';
-import { Award, Flame, Home, RotateCcw, Trophy } from 'lucide-react';
+import { Award, Flame, Trophy } from 'lucide-react';
 import {
   CricketPlayerMatchStats,
   InningsSummary,
@@ -12,12 +12,15 @@ import {
   getCricketSideLabel,
   getLocalCricketSide,
 } from '../utils/gameEngine';
+import { PostMatchActions } from './PostMatchActions';
 
 interface PostMatchModalProps {
   match: MatchState;
   localSide: PlayerSide;
   localPlayerId?: string;
   onPlayAgain: () => void;
+  onChangeSettings?: () => void;
+  onBackToLobby?: () => void;
   onExitLobby: () => void;
 }
 
@@ -26,6 +29,8 @@ export const PostMatchModal: React.FC<PostMatchModalProps> = ({
   localSide,
   localPlayerId,
   onPlayAgain,
+  onChangeSettings,
+  onBackToLobby,
   onExitLobby,
 }) => {
   const is2v2 = match.teamMode === '2v2' && Boolean(match.teamPlayers);
@@ -341,12 +346,13 @@ export const PostMatchModal: React.FC<PostMatchModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-3 sm:p-4"
+      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-3 sm:p-4 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
       role="dialog"
       aria-modal="true"
       aria-label="Match Summary"
     >
-      <div className="w-full max-w-2xl max-h-[92dvh] overflow-y-auto rounded-3xl bg-slate-900/95 border border-white/15 p-4 sm:p-6 shadow-2xl flex flex-col gap-4">
+      <div className="w-full max-w-2xl max-h-[90dvh] overflow-hidden rounded-3xl bg-[#0d1322]/92 backdrop-blur-2xl border border-white/15 p-4 sm:p-6 shadow-2xl flex flex-col gap-3.5">
+        <div className="flex-1 min-h-0 overflow-y-auto flex flex-col gap-4 pr-0.5">
         {/* Winner Header */}
         <div className="text-center flex flex-col items-center gap-1.5">
           <div
@@ -448,41 +454,29 @@ export const PostMatchModal: React.FC<PostMatchModalProps> = ({
           </div>
         </div>
 
-        {/* Rematch Handshake Notice */}
-        {match.mode === 'online' && opponentRematchReady && !localRematchReady && (
-          <p className="text-xs text-center font-semibold text-emerald-300 bg-emerald-500/10 border border-emerald-400/30 rounded-xl py-2 px-3">
-            {is2v2
-              ? `${readyIds.length}/${humanPlayers.length} players ready for rematch! Tap Play Again.`
-              : `${getSideName(effectiveSide === 'host' ? 'guest' : 'host')} wants a rematch! Tap Play Again.`}
-          </p>
-        )}
+        </div>
 
         {/* Actions */}
-        <div className="flex flex-col sm:flex-row gap-2.5">
-          <button
-            type="button"
-            onClick={onPlayAgain}
-            disabled={match.mode === 'online' && localRematchReady}
-            className="min-h-[48px] flex-1 px-4 rounded-xl bg-gradient-to-r from-cyan-500 to-emerald-500 hover:from-cyan-400 hover:to-emerald-400 disabled:opacity-60 text-slate-950 font-bold text-sm flex items-center justify-center gap-2 whitespace-nowrap active:scale-[0.98] transition-all cursor-pointer"
-          >
-            <RotateCcw className="w-4 h-4 shrink-0" />
-            <span>
-              {match.mode === 'online' && localRematchReady
-                ? is2v2
-                  ? `Waiting (${readyIds.length}/${humanPlayers.length} Ready)...`
-                  : 'Waiting for Opponent...'
-                : 'Play Again (Rematch)'}
-            </span>
-          </button>
-          <button
-            type="button"
-            onClick={onExitLobby}
-            className="min-h-[48px] px-4 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/10 text-slate-200 font-semibold text-sm flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
-          >
-            <Home className="w-4 h-4 shrink-0" />
-            <span>Lobby</span>
-          </button>
-        </div>
+        <PostMatchActions
+          onPlayAgain={onPlayAgain}
+          onChangeSettings={onChangeSettings ?? onExitLobby}
+          onBackToLobby={onBackToLobby ?? onExitLobby}
+          isOnline={match.mode === 'online'}
+          waitingForRematch={localRematchReady}
+          waitingLabel={
+            is2v2
+              ? `Waiting (${readyIds.length}/${humanPlayers.length} Ready)...`
+              : 'Waiting for Opponent...'
+          }
+          rematchHint={
+            opponentRematchReady
+              ? is2v2
+                ? `${readyIds.length}/${humanPlayers.length} players ready for rematch! Tap Play Again.`
+                : `${getSideName(effectiveSide === 'host' ? 'guest' : 'host')} wants a rematch! Tap Play Again.`
+              : null
+          }
+          primaryGradientClass="from-cyan-400 to-emerald-400"
+        />
       </div>
     </div>
   );

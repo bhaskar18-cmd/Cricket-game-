@@ -3,10 +3,8 @@ import {
   ArrowLeft,
   Bot,
   Crown,
-  Home,
   MessageSquare,
   RefreshCw,
-  RotateCcw,
   Send,
   Trophy,
   Volume2,
@@ -14,6 +12,7 @@ import {
   Wifi,
   WifiOff,
 } from 'lucide-react';
+import { PostMatchActions } from './PostMatchActions';
 import {
   ChatMessage,
   ConnectionStatus,
@@ -47,6 +46,8 @@ interface LudoArenaProps {
   onMoveToken: (tokenIndex: number) => void;
   onAutoAdvanceTurn: () => void;
   onRematch: () => void;
+  onChangeSettings?: () => void;
+  onBackToLobby?: () => void;
   onAskForTurn?: () => void;
   onPlayAITurn?: () => void;
   // Shared live chat
@@ -126,6 +127,8 @@ export const LudoArena: React.FC<LudoArenaProps> = ({
   onMoveToken,
   onAutoAdvanceTurn,
   onRematch,
+  onChangeSettings,
+  onBackToLobby,
   onAskForTurn,
   onPlayAITurn,
   messages,
@@ -1121,93 +1124,85 @@ export const LudoArena: React.FC<LudoArenaProps> = ({
           aria-modal="true"
           aria-label="Ludo Match Podium"
         >
-          <div className="w-full max-w-md rounded-3xl bg-slate-900/95 border border-white/15 p-5 sm:p-6 shadow-2xl flex flex-col gap-4">
-            <div className="text-center flex flex-col items-center gap-2">
-              <div className="w-14 h-14 rounded-2xl bg-amber-500/20 border border-amber-400/45 text-amber-300 flex items-center justify-center shadow-[0_0_28px_rgba(245,158,11,0.25)]">
-                <Trophy className="w-7 h-7" />
+          <div className="w-full max-w-md max-h-[90dvh] overflow-hidden rounded-3xl bg-[#0d1322]/92 backdrop-blur-2xl border border-white/15 p-5 sm:p-6 shadow-2xl flex flex-col gap-4">
+            <div className="flex-1 min-h-0 overflow-y-auto flex flex-col gap-4">
+              <div className="text-center flex flex-col items-center gap-2">
+                <div className="w-14 h-14 rounded-2xl bg-amber-500/20 border border-amber-400/45 text-amber-300 flex items-center justify-center shadow-[0_0_28px_rgba(245,158,11,0.25)]">
+                  <Trophy className="w-7 h-7" />
+                </div>
+                <p className="text-xs font-semibold tracking-wide text-slate-400">
+                  {is2v2
+                    ? 'Ludo 2v2 Teams · Red & Yellow vs Green & Blue'
+                    : `Ludo Podium · ${match.playerCount} Players`}
+                </p>
+                <h2 className="font-display text-2xl sm:text-3xl font-extrabold text-white">
+                  {is2v2 && match.winningTeam
+                    ? `Team ${match.winningTeam} Wins! (${
+                        match.winningTeam === 'A' ? 'Red & Yellow' : 'Green & Blue'
+                      })`
+                    : `${
+                        match.seats.find((s) => s.color === match.finishOrder[0])?.name || 'Winner'
+                      } Wins!`}
+                </h2>
               </div>
-              <p className="text-xs font-semibold tracking-wide text-slate-400">
-                {is2v2
-                  ? 'Ludo 2v2 Teams · Red & Yellow vs Green & Blue'
-                  : `Ludo Podium · ${match.playerCount} Players`}
-              </p>
-              <h2 className="font-display text-2xl sm:text-3xl font-extrabold text-white">
-                {is2v2 && match.winningTeam
-                  ? `Team ${match.winningTeam} Wins! (${
-                      match.winningTeam === 'A' ? 'Red & Yellow' : 'Green & Blue'
-                    })`
-                  : `${
-                      match.seats.find((s) => s.color === match.finishOrder[0])?.name || 'Winner'
-                    } Wins!`}
-              </h2>
-            </div>
 
-            {/* Podium List (1st, 2nd, 3rd, 4th) */}
-            <div className="flex flex-col gap-2">
-              {match.finishOrder.map((color, idx) => {
-                const seat = match.seats.find((s) => s.color === color);
-                if (!seat) return null;
-                const meta = LUDO_COLOR_META[color];
-                const medal = idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : '4th';
-                return (
-                  <div
-                    key={color}
-                    className={`rounded-xl px-3.5 py-2.5 border flex items-center justify-between gap-2 ${
-                      idx === 0
-                        ? `${meta.bgClass} ${meta.borderClass}`
-                        : 'bg-slate-950/70 border-white/10'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <span className="text-base shrink-0">{medal}</span>
-                      <span
-                        className="w-3 h-3 rounded-full shrink-0"
-                        style={{ backgroundColor: meta.hex }}
-                      />
-                      <span className="text-sm font-bold text-white truncate">
-                        {seat.name}
-                        {!seat.isAI && seat.playerId === localPlayerId ? ' (You)' : ''}
+              {/* Podium List (1st, 2nd, 3rd, 4th) */}
+              <div className="flex flex-col gap-2">
+                {match.finishOrder.map((color, idx) => {
+                  const seat = match.seats.find((s) => s.color === color);
+                  if (!seat) return null;
+                  const meta = LUDO_COLOR_META[color];
+                  const medal = idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : '4th';
+                  return (
+                    <div
+                      key={color}
+                      className={`rounded-xl px-3.5 py-2.5 border flex items-center justify-between gap-2 ${
+                        idx === 0
+                          ? `${meta.bgClass} ${meta.borderClass}`
+                          : 'bg-black/35 border-white/10'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span className="text-base shrink-0">{medal}</span>
+                        <span
+                          className="w-3 h-3 rounded-full shrink-0"
+                          style={{ backgroundColor: meta.hex }}
+                        />
+                        <span className="text-sm font-bold text-white truncate">
+                          {seat.name}
+                          {!seat.isAI && seat.playerId === localPlayerId ? ' (You)' : ''}
+                        </span>
+                      </div>
+                      <span className="text-xs font-semibold text-slate-300 shrink-0">
+                        {idx === 0 ? (
+                          <span className="inline-flex items-center gap-1 text-amber-300">
+                            <Crown className="w-3.5 h-3.5" />
+                            <span>Champion</span>
+                          </span>
+                        ) : (
+                          `#${idx + 1} Place`
+                        )}
                       </span>
                     </div>
-                    <span className="text-xs font-semibold text-slate-300 shrink-0">
-                      {idx === 0 ? (
-                        <span className="inline-flex items-center gap-1 text-amber-300">
-                          <Crown className="w-3.5 h-3.5" />
-                          <span>Champion</span>
-                        </span>
-                      ) : (
-                        `#${idx + 1} Place`
-                      )}
-                    </span>
-                  </div>
-                );
-              })}
+                  );
+                })}
+              </div>
             </div>
 
-            <div className="flex flex-col gap-2.5">
-              <button
-                type="button"
-                onClick={onRematch}
-                disabled={isOnline && localRematchReady}
-                className="min-h-[50px] w-full px-4 rounded-xl bg-gradient-to-r from-rose-500 via-amber-500 to-emerald-500 hover:brightness-110 disabled:opacity-60 text-slate-950 font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <RotateCcw className="w-4 h-4" />
-                <span>
-                  {isOnline && localRematchReady
-                    ? `Waiting for Players (${match.rematchReadyIds.length}/${humanSeats.length})`
-                    : 'Play Again (Rematch)'}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={onExit}
-                className="min-h-[46px] w-full px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/10 text-slate-200 font-semibold text-xs sm:text-sm flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <Home className="w-4 h-4" />
-                <span>Return to Lobby</span>
-              </button>
-            </div>
+            <PostMatchActions
+              onPlayAgain={onRematch}
+              onChangeSettings={onChangeSettings ?? onExit}
+              onBackToLobby={onBackToLobby ?? onExit}
+              isOnline={isOnline}
+              waitingForRematch={localRematchReady}
+              waitingLabel={`Waiting (${match.rematchReadyIds.length}/${humanSeats.length} Ready)...`}
+              rematchHint={
+                match.rematchReadyIds.length > 0 && !localRematchReady
+                  ? `${match.rematchReadyIds.length}/${humanSeats.length} players ready for rematch! Tap Play Again.`
+                  : null
+              }
+              primaryGradientClass="from-rose-400 via-amber-400 to-emerald-400"
+            />
           </div>
         </div>
       )}

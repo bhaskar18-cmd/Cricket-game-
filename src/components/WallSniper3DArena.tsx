@@ -46,6 +46,8 @@ interface WallSniper3DArenaProps {
   onAskForTurn?: () => void;
   onPlayAITurn?: () => void;
   onRematch: () => void;
+  onChangeSettings?: () => void;
+  onBackToLobby?: () => void;
   messages: ChatMessage[];
   unreadCount: number;
   floatingBubble: ChatMessage | null;
@@ -82,6 +84,8 @@ export const WallSniper3DArena: React.FC<WallSniper3DArenaProps> = ({
   onAskForTurn,
   onPlayAITurn,
   onRematch,
+  onChangeSettings,
+  onBackToLobby,
   unreadCount,
   floatingBubble,
   onOpenChatDrawer,
@@ -345,6 +349,8 @@ export const WallSniper3DArena: React.FC<WallSniper3DArenaProps> = ({
           onAskForTurn={onAskForTurn}
           onPlayAITurn={onPlayAITurn}
           onRematch={onRematch}
+          onChangeSettings={onChangeSettings}
+          onBackToLobby={onBackToLobby}
           onExit={onExit}
         />
 

@@ -1,10 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
-  Home,
   MessageSquare,
   RefreshCw,
-  RotateCcw,
   Send,
   Trophy,
   Volume2,
@@ -12,6 +10,7 @@ import {
   Wifi,
   WifiOff,
 } from 'lucide-react';
+import { PostMatchActions } from './PostMatchActions';
 import {
   ChatMessage,
   ConnectionStatus,
@@ -75,6 +74,8 @@ interface FlickSoccerArenaProps {
   }) => void;
   onTurnTimeout: () => void;
   onRematch: () => void;
+  onChangeSettings?: () => void;
+  onBackToLobby?: () => void;
   onAskForTurn?: () => void;
   onPlayAITurn?: () => void;
   // Shared live chat
@@ -112,6 +113,8 @@ export const FlickSoccerArena: React.FC<FlickSoccerArenaProps> = ({
   onShotResolved,
   onTurnTimeout,
   onRematch,
+  onChangeSettings,
+  onBackToLobby,
   onAskForTurn,
   onPlayAITurn,
   messages,
@@ -1205,13 +1208,13 @@ export const FlickSoccerArena: React.FC<FlickSoccerArenaProps> = ({
       {/* Post-Match Winner Modal */}
       {match.phase === 'MATCH_OVER' && (
         <div
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-3 sm:p-4 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
           role="dialog"
           aria-modal="true"
           aria-label="Flick Soccer Match Summary"
         >
-          <div className="w-full max-w-md rounded-3xl bg-slate-900/95 border border-white/15 p-5 sm:p-6 shadow-2xl flex flex-col gap-5">
-            <div className="text-center flex flex-col items-center gap-2">
+          <div className="w-full max-w-md max-h-[90dvh] overflow-hidden rounded-3xl bg-[#0d1322]/92 backdrop-blur-2xl border border-white/15 p-5 sm:p-6 shadow-2xl flex flex-col gap-4">
+            <div className="flex-1 min-h-0 overflow-y-auto text-center flex flex-col items-center gap-2 py-1">
               <div
                 className={`w-14 h-14 rounded-2xl flex items-center justify-center border ${
                   didLocalWin
@@ -1232,38 +1235,24 @@ export const FlickSoccerArena: React.FC<FlickSoccerArenaProps> = ({
               </p>
             </div>
 
-            {isOnline && opponentRematchReady && !localRematchReady && (
-              <p className="text-xs text-center font-semibold text-emerald-300 bg-emerald-500/10 border border-emerald-400/30 rounded-xl py-2 px-3">
-                {opponentName} wants a rematch! Tap Play Again.
-              </p>
-            )}
-
-            <div className="flex flex-col gap-2.5">
-              <button
-                type="button"
-                onClick={onRematch}
-                disabled={isOnline && localRematchReady}
-                className="min-h-[50px] w-full px-4 rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 disabled:opacity-60 text-slate-950 font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <RotateCcw className="w-4 h-4" />
-                <span>
-                  {isOnline && localRematchReady
-                    ? is2v2
-                      ? `Waiting for Players (${readyCount}/${humanPlayersCount})`
-                      : 'Waiting for Opponent...'
-                    : 'Play Again (Rematch)'}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={onExit}
-                className="min-h-[48px] w-full px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/10 text-slate-200 font-semibold text-xs sm:text-sm flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <Home className="w-4 h-4" />
-                <span>Return to Lobby</span>
-              </button>
-            </div>
+            <PostMatchActions
+              onPlayAgain={onRematch}
+              onChangeSettings={onChangeSettings ?? onExit}
+              onBackToLobby={onBackToLobby ?? onExit}
+              isOnline={isOnline}
+              waitingForRematch={localRematchReady}
+              waitingLabel={
+                is2v2
+                  ? `Waiting (${readyCount}/${humanPlayersCount})...`
+                  : 'Waiting for Opponent...'
+              }
+              rematchHint={
+                opponentRematchReady
+                  ? `${opponentName} wants a rematch! Tap Play Again.`
+                  : null
+              }
+              primaryGradientClass="from-emerald-400 to-cyan-400"
+            />
           </div>
         </div>
       )}

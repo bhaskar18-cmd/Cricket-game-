@@ -16,6 +16,7 @@ import {
   Grid3x3,
   Hand,
   HelpCircle,
+  MessageSquare,
   RefreshCw,
   Share2,
   ShieldCheck,
@@ -30,6 +31,7 @@ import {
 import {
   ActiveGame,
   AIDifficulty,
+  ChatMessage,
   ConnectionStatus,
   CricketLobbySlot,
   CricketSwapRequest,
@@ -135,6 +137,12 @@ interface LobbyScreenProps {
   onChangeAiDifficulty: (d: AIDifficulty) => void;
   onStartSoloMatch: () => void;
   onMeasureLiveRoomPings: () => Promise<PeerPingResult[]>;
+  // Optional navigation & online waiting-room chat
+  requestedTab?: { tab: 'games' | 'online' | 'solo'; nonce: number } | null;
+  isOnlineRoomActive?: boolean;
+  unreadCount?: number;
+  floatingBubble?: ChatMessage | null;
+  onOpenChatDrawer?: () => void;
 }
 
 type LobbyTab = 'games' | 'online' | 'solo';
@@ -302,10 +310,20 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   onChangeAiDifficulty,
   onStartSoloMatch,
   onMeasureLiveRoomPings,
+  requestedTab,
+  isOnlineRoomActive = false,
+  unreadCount = 0,
+  floatingBubble = null,
+  onOpenChatDrawer,
 }) => {
   const [activeTab, setActiveTab] = useState<LobbyTab>(() =>
-    onlineMode !== 'none' ? 'online' : 'games'
+    requestedTab?.tab ?? (onlineMode !== 'none' ? 'online' : 'games')
   );
+  useEffect(() => {
+    if (requestedTab) {
+      setActiveTab(requestedTab.tab);
+    }
+  }, [requestedTab]);
   const [launchSheetGame, setLaunchSheetGame] = useState<ActiveGame | null>(null);
   const [showNameModal, setShowNameModal] = useState(!playerName.trim());
   const [nameDraft, setNameDraft] = useState(playerName);
@@ -2056,6 +2074,35 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
           </section>
         )}
       </main>
+
+      {/* Floating Online Room Chat Bubble & Toggle Button (Online Rooms Only) */}
+      {isOnlineRoomActive && onOpenChatDrawer && (
+        <div className="fixed bottom-[64px] right-4 sm:right-6 z-30 flex flex-col items-end gap-2 pointer-events-none">
+          {floatingBubble && (
+            <div
+              key={floatingBubble.id}
+              className="max-w-[240px] rounded-2xl rounded-br-sm bg-[#0d1322]/92 backdrop-blur-xl border border-cyan-400/40 px-3 py-2 text-xs text-slate-100 shadow-2xl animate-float-bubble"
+            >
+              <span className="font-bold text-cyan-300 mr-1">{floatingBubble.senderName}:</span>
+              <span className="break-words">{floatingBubble.text}</span>
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={onOpenChatDrawer}
+            aria-label="Open online room chat"
+            className="pointer-events-auto relative min-h-[48px] px-4 rounded-full bg-gradient-to-r from-cyan-500/90 to-purple-500/90 hover:brightness-110 backdrop-blur-md border border-cyan-200/40 text-slate-950 font-extrabold text-xs flex items-center gap-2 shadow-[0_10px_30px_-6px_rgba(34,211,238,0.55)] active:scale-95 transition-all cursor-pointer"
+          >
+            <MessageSquare className="w-4 h-4 shrink-0" />
+            <span>Chat</span>
+            {unreadCount > 0 && (
+              <span className="absolute -top-1.5 -right-1 min-w-[20px] h-5 px-1.5 rounded-full bg-rose-500 border-2 border-[#07090e] text-white font-mono text-[10px] font-extrabold flex items-center justify-center">
+                {unreadCount > 9 ? '9+' : unreadCount}
+              </span>
+            )}
+          </button>
+        </div>
+      )}
 
       {/* 4. Slim Pinned Bottom Status Bar */}
       <footer className="relative z-20 shrink-0 w-full max-w-3xl mx-auto px-3 sm:px-5 pt-1 pb-2.5">

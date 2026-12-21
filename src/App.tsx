@@ -192,6 +192,10 @@ export function App() {
   const [chatOpen, setChatOpen] = useState<boolean>(false);
   const [unreadCount, setUnreadCount] = useState<number>(0);
   const [floatingBubble, setFloatingBubble] = useState<ChatMessage | null>(null);
+  const [requestedLobbyTab, setRequestedLobbyTab] = useState<{
+    tab: 'games' | 'online' | 'solo';
+    nonce: number;
+  } | null>(null);
 
   // High-frequency Sniper 3D positions ref (shared with 3D Canvas)
   const sniperPositionsOverrideRef = useRef<
@@ -2158,7 +2162,28 @@ export function App() {
     setRoomRoster([]);
     setMessages([]);
     setUnreadCount(0);
+    setChatOpen(false);
+    setFloatingBubble(null);
   }, [peer, resetActiveMatchesLocally]);
+
+  const handleChangeModeSettings = useCallback(
+    (mode: 'online' | 'solo') => {
+      handleLeaveToLobby();
+      setRequestedLobbyTab({
+        tab: mode === 'online' ? 'online' : 'solo',
+        nonce: Date.now(),
+      });
+    },
+    [handleLeaveToLobby]
+  );
+
+  const handleBackToArcadeLobby = useCallback(() => {
+    handleLeaveRoom();
+    setRequestedLobbyTab({
+      tab: 'games',
+      nonce: Date.now(),
+    });
+  }, [handleLeaveRoom]);
 
   const handleSwitchGame = useCallback(
     (game: ActiveGame) => {
@@ -2825,6 +2850,8 @@ export function App() {
                   });
                 }
               }}
+              onChangeSettings={() => handleChangeModeSettings(m.mode)}
+              onBackToLobby={handleBackToArcadeLobby}
               onExitLobby={handleLeaveToLobby}
             />
           )}
@@ -2853,6 +2880,8 @@ export function App() {
           onToggleMute={handleToggleMute}
           onReconnect={peer.reconnect}
           onExit={handleLeaveToLobby}
+          onChangeSettings={() => handleChangeModeSettings(s.mode)}
+          onBackToLobby={handleBackToArcadeLobby}
           incomingShot={soccerIncomingShot}
           onClearIncomingShot={() => setSoccerIncomingShot(null)}
           onLocalShotFired={(shotId, puckIndex, vx, vy) => {
@@ -3106,6 +3135,8 @@ export function App() {
           onToggleMute={handleToggleMute}
           onReconnect={peer.reconnect}
           onExit={handleLeaveToLobby}
+          onChangeSettings={() => handleChangeModeSettings(d.mode)}
+          onBackToLobby={handleBackToArcadeLobby}
           onDrawLine={(orientation: DotsLineOrientation, index: number, side: PlayerSide) => {
             if (d.mode === 'online' && !isRoomHost) {
               peer.sendMessage({
@@ -3224,6 +3255,8 @@ export function App() {
           onToggleMute={handleToggleMute}
           onReconnect={peer.reconnect}
           onExit={handleLeaveToLobby}
+          onChangeSettings={() => handleChangeModeSettings(b.mode)}
+          onBackToLobby={handleBackToArcadeLobby}
           onLockSetup={(setup: BricksSecretSetup) => {
             soundEngine.playLock();
             setLocalBricksSecret(setup);
@@ -3373,6 +3406,8 @@ export function App() {
           onToggleMute={handleToggleMute}
           onReconnect={peer.reconnect}
           onExit={handleLeaveToLobby}
+          onChangeSettings={() => handleChangeModeSettings(l.mode)}
+          onBackToLobby={handleBackToArcadeLobby}
           onRollDice={() => {
             if (l.mode === 'online' && !isRoomHost) {
               peer.sendMessage({
@@ -3501,6 +3536,8 @@ export function App() {
           onToggleMute={handleToggleMute}
           onReconnect={peer.reconnect}
           onExit={handleLeaveToLobby}
+          onChangeSettings={() => handleChangeModeSettings(s3d.mode)}
+          onBackToLobby={handleBackToArcadeLobby}
           onLocalMove={(unitId: Sniper3DUnitId, x: number, z: number, yaw: number) => {
             sniperPositionsOverrideRef.current[unitId] = { x, z, yaw };
             if (s3d.mode === 'online' && !isRoomHost) {
@@ -3629,6 +3666,8 @@ export function App() {
           muted={muted}
           onToggleMute={handleToggleMute}
           onLeaveToLobby={handleLeaveToLobby}
+          onChangeSettings={() => handleChangeModeSettings(bm.mode)}
+          onBackToLobby={handleBackToArcadeLobby}
           onSubmitBoardReady={(board) => {
             if (bm.mode === 'solo' || isRoomHost) {
               bingoHostBoardsRef.current[localPlayerId] = [...board];
@@ -3880,6 +3919,11 @@ export function App() {
         onChangeAiDifficulty={setAiDifficulty}
         onStartSoloMatch={() => startMatchForActiveGame('solo')}
         onMeasureLiveRoomPings={peer.measureLiveRoomPings}
+        requestedTab={requestedLobbyTab}
+        isOnlineRoomActive={isOnlineRoomActive}
+        unreadCount={unreadCount}
+        floatingBubble={floatingBubble}
+        onOpenChatDrawer={handleOpenChatDrawer}
       />
     );
   };
@@ -3892,7 +3936,7 @@ export function App() {
         onRespond={handleRespondHandover}
       />
       <ChatDrawer
-        open={chatOpen}
+        open={chatOpen && isOnlineRoomActive}
         onClose={() => setChatOpen(false)}
         messages={messages}
         localSide={localSide}

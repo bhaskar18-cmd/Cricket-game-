@@ -44,6 +44,7 @@ import {
 } from '../utils/bingoProEngine';
 import { bingoProSound } from '../utils/bingoProSound';
 import { LeaveLobbyModal } from './LeaveLobbyModal';
+import { PostMatchActions } from './PostMatchActions';
 
 interface BingoProArenaProps {
   match: BingoPublicMatchState;
@@ -55,6 +56,8 @@ interface BingoProArenaProps {
   onSubmitBoardReady: (board: number[]) => void;
   onCallNumber: (num: number, autoTimedOut?: boolean) => void;
   onPlayAgain: () => void;
+  onChangeSettings?: () => void;
+  onBackToLobby?: () => void;
   onChangeGridAndRestart: (config: {
     rows: BingoGridDim;
     cols: BingoGridDim;
@@ -189,6 +192,8 @@ export const BingoProArena: React.FC<BingoProArenaProps> = ({
   onSubmitBoardReady,
   onCallNumber,
   onPlayAgain,
+  onChangeSettings,
+  onBackToLobby,
   onChangeGridAndRestart,
   unreadCount,
   floatingBubble,
@@ -605,19 +610,21 @@ export const BingoProArena: React.FC<BingoProArenaProps> = ({
           <span className="hidden sm:inline-flex font-mono text-[11px] font-semibold text-slate-300 px-2 py-1 rounded-lg bg-white/5 border border-white/10 tabular-nums">
             {match.rows}×{match.cols} · Win {match.targetLines}
           </span>
-          <button
-            type="button"
-            onClick={onOpenChatDrawer}
-            aria-label="Open match chat"
-            className="relative min-h-[36px] min-w-[36px] px-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 flex items-center justify-center cursor-pointer transition-colors"
-          >
-            <MessageCircle className="w-4 h-4 text-cyan-300" />
-            {unreadCount > 0 && (
-              <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-cyan-400 text-slate-950 font-mono text-[10px] font-extrabold flex items-center justify-center">
-                {unreadCount > 9 ? '9+' : unreadCount}
-              </span>
-            )}
-          </button>
+          {match.mode === 'online' && (
+            <button
+              type="button"
+              onClick={onOpenChatDrawer}
+              aria-label="Open match chat"
+              className="relative min-h-[36px] min-w-[36px] px-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 flex items-center justify-center cursor-pointer transition-colors"
+            >
+              <MessageCircle className="w-4 h-4 text-cyan-300" />
+              {unreadCount > 0 && (
+                <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-cyan-400 text-slate-950 font-mono text-[10px] font-extrabold flex items-center justify-center">
+                  {unreadCount > 9 ? '9+' : unreadCount}
+                </span>
+              )}
+            </button>
+          )}
           <button
             type="button"
             onClick={onToggleMute}
@@ -1014,9 +1021,9 @@ export const BingoProArena: React.FC<BingoProArenaProps> = ({
         )}
       </main>
 
-      {/* Subtle Floating Chat Bubble */}
-      {floatingBubble && (
-        <div className="pointer-events-none fixed bottom-4 left-1/2 -translate-x-1/2 z-40 max-w-[90vw] px-3.5 py-2 rounded-2xl bg-slate-900/92 backdrop-blur-xl border border-cyan-400/40 shadow-2xl text-xs text-slate-100 animate-float-bubble">
+      {/* Subtle Floating Chat Bubble (Online Only) */}
+      {floatingBubble && match.mode === 'online' && (
+        <div className="pointer-events-none fixed bottom-4 left-1/2 -translate-x-1/2 z-40 max-w-[90vw] px-3.5 py-2 rounded-2xl bg-[#0d1322]/92 backdrop-blur-xl border border-cyan-400/40 shadow-2xl text-xs text-slate-100 animate-float-bubble">
           <span className="font-bold text-cyan-300 mr-1.5">{floatingBubble.senderName}:</span>
           <span>{floatingBubble.text}</span>
         </div>
@@ -1025,12 +1032,13 @@ export const BingoProArena: React.FC<BingoProArenaProps> = ({
       {/* POST-MATCH VICTORY SUMMARY & SIDE-BY-SIDE BOARD REVEAL */}
       {match.phase === 'MATCH_OVER' && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/82 backdrop-blur-xl flex items-center justify-center p-3 sm:p-5 overflow-y-auto"
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-3 sm:p-5 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
           role="dialog"
           aria-modal="true"
           aria-label="Victory Summary"
         >
-          <div className="w-full max-w-4xl max-h-[92dvh] overflow-y-auto rounded-3xl bg-slate-900/88 backdrop-blur-2xl border border-white/15 p-5 sm:p-6 shadow-[0_32px_96px_-24px_rgba(34,211,238,0.3)] flex flex-col gap-5">
+          <div className="w-full max-w-4xl max-h-[90dvh] overflow-hidden rounded-3xl bg-[#0d1322]/92 backdrop-blur-2xl border border-white/15 p-4 sm:p-6 shadow-[0_32px_96px_-24px_rgba(34,211,238,0.3)] flex flex-col gap-4">
+            <div className="flex-1 min-h-0 overflow-y-auto flex flex-col gap-4 pr-0.5">
             <div className="text-center flex flex-col items-center gap-1.5">
               <div
                 className={`w-12 h-12 rounded-2xl border flex items-center justify-center ${
@@ -1071,36 +1079,34 @@ export const BingoProArena: React.FC<BingoProArenaProps> = ({
               {match.players.map((p) => renderRevealCard(p))}
             </div>
 
-            <div className="flex flex-col sm:flex-row gap-2.5 max-w-lg w-full mx-auto">
-              <button
-                type="button"
-                onClick={onPlayAgain}
-                disabled={match.mode === 'online' && hasRematchVoted}
-                className="min-h-[48px] flex-1 px-4 rounded-2xl bg-gradient-to-r from-cyan-400 to-purple-500 hover:from-cyan-300 hover:to-purple-400 disabled:opacity-60 text-slate-950 font-bold text-sm flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98] transition-all whitespace-nowrap"
-              >
-                <RotateCcw className="w-4 h-4 shrink-0" />
-                <span>
-                  {match.mode === 'online' && hasRematchVoted
-                    ? 'Rematch Requested...'
-                    : 'Play Again'}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  if (canControlHostSettings) {
-                    handleOpenGridModal();
-                  } else {
-                    setShowLeaveModal(true);
-                  }
-                }}
-                className="min-h-[48px] flex-1 px-4 rounded-2xl bg-white/8 hover:bg-white/14 border border-white/15 text-slate-100 font-semibold text-sm flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98] transition-all whitespace-nowrap"
-              >
-                <SlidersHorizontal className="w-4 h-4 shrink-0" />
-                <span>
-                  {canControlHostSettings ? 'Change Grid Size' : 'Leave to Lobby'}
-                </span>
-              </button>
+            </div>
+
+            <div className="max-w-lg w-full mx-auto">
+              <PostMatchActions
+                onPlayAgain={onPlayAgain}
+                onChangeSettings={
+                  onChangeSettings ??
+                  (() => {
+                    if (canControlHostSettings) {
+                      handleOpenGridModal();
+                    } else {
+                      clearTimers();
+                      onLeaveToLobby();
+                    }
+                  })
+                }
+                onBackToLobby={
+                  onBackToLobby ??
+                  (() => {
+                    clearTimers();
+                    onLeaveToLobby();
+                  })
+                }
+                isOnline={match.mode === 'online'}
+                waitingForRematch={hasRematchVoted}
+                waitingLabel="Rematch Requested..."
+                primaryGradientClass="from-cyan-400 to-purple-500"
+              />
             </div>
           </div>
         </div>
