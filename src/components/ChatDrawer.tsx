@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Send, X } from 'lucide-react';
 import {
   ActiveGame,
+  BINGO_QUICK_REACTIONS,
   BRICKS_QUICK_REACTIONS,
   ChatMessage,
   CRICKET_QUICK_REACTIONS,
@@ -45,7 +46,9 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
             ? LUDO_QUICK_REACTIONS
             : activeGame === 'sniper3d'
               ? SNIPER3D_QUICK_REACTIONS
-              : CRICKET_QUICK_REACTIONS;
+              : activeGame === 'bingo'
+                ? BINGO_QUICK_REACTIONS
+                : CRICKET_QUICK_REACTIONS;
 
   useEffect(() => {
     if (open) {

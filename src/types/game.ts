@@ -1,4 +1,10 @@
-export type ActiveGame = 'cricket' | 'soccer' | 'dots' | 'bricks' | 'ludo' | 'sniper3d';
+import {
+  BingoGridDim,
+  BingoPlayerCount,
+  BingoPublicMatchState,
+} from './bingoPro';
+
+export type ActiveGame = 'cricket' | 'soccer' | 'dots' | 'bricks' | 'ludo' | 'sniper3d' | 'bingo';
 export type HandNumber = 0 | 1 | 2 | 3 | 4 | 5 | 6;
 export type MatchFormat = 'unlimited' | 'limited';
 export type WicketOption = 1 | 3 | 5 | 7;
@@ -512,6 +518,10 @@ export type PeerMessage =
       bricksTeamMode?: GameTeamMode;
       ludoMode?: LudoMode;
       sniper3dTeamMode?: GameTeamMode;
+      bingoRows?: BingoGridDim;
+      bingoCols?: BingoGridDim;
+      bingoPlayerCount?: BingoPlayerCount;
+      bingoTimerEnabled?: boolean;
       cricketSlots?: CricketLobbySlot[];
       format: MatchFormat;
       maxWickets: WicketOption;
@@ -542,6 +552,7 @@ export type PeerMessage =
       bricksState?: BricksMatchState | null;
       ludoState?: LudoMatchState | null;
       sniper3dState?: Sniper3DMatchState | null;
+      bingoState?: BingoPublicMatchState | null;
     }
   | { type: 'START_TOSS' }
   | { type: 'TOSS_CALL'; call: CoinSide; playerId?: string }
@@ -570,6 +581,10 @@ export type PeerMessage =
       bricksTeamMode?: GameTeamMode;
       ludoMode?: LudoMode;
       sniper3dTeamMode?: GameTeamMode;
+      bingoRows?: BingoGridDim;
+      bingoCols?: BingoGridDim;
+      bingoPlayerCount?: BingoPlayerCount;
+      bingoTimerEnabled?: boolean;
       cricketSlots?: CricketLobbySlot[];
       cricketState: MatchState | null;
       soccerState: SoccerMatchState | null;
@@ -577,6 +592,7 @@ export type PeerMessage =
       bricksState: BricksMatchState | null;
       ludoState: LudoMatchState | null;
       sniper3dState?: Sniper3DMatchState | null;
+      bingoState?: BingoPublicMatchState | null;
     }
   // Flick Soccer P2P messages
   | {
@@ -707,7 +723,25 @@ export type PeerMessage =
     }
   | { type: 'SNIPER3D_STATE_SYNC'; state: Sniper3DMatchState }
   | { type: 'SNIPER3D_SKIP_REPOSITION'; playerId: string }
-  | { type: 'SNIPER3D_REMATCH_READY'; playerId: string };
+  | { type: 'SNIPER3D_REMATCH_READY'; playerId: string }
+  // Bingo Pro (Custom Grid Edition) P2P messages (Host-Authoritative, strict privacy)
+  | { type: 'BINGO_STATE_SYNC'; state: BingoPublicMatchState }
+  | { type: 'BINGO_BOARD_READY'; playerId: string; board: number[] }
+  | {
+      type: 'BINGO_CALL_REQUEST';
+      playerId: string;
+      number: number;
+      autoTimedOut?: boolean;
+    }
+  | {
+      type: 'BINGO_REMATCH_REQUEST';
+      playerId: string;
+      action: 'play_again' | 'change_grid';
+      rows?: BingoGridDim;
+      cols?: BingoGridDim;
+      playerCount?: BingoPlayerCount;
+      timerEnabled?: boolean;
+    };
 
 export const CRICKET_QUICK_REACTIONS = [
   'Out next ball! 🎯',
@@ -755,6 +789,14 @@ export const SNIPER3D_QUICK_REACTIONS = [
   'Wall breached! 🧱',
   'I see you! 👀',
   'Close dodge! 🏃',
+  'GG!',
+] as const;
+
+export const BINGO_QUICK_REACTIONS = [
+  'Completed a line! ✨',
+  'Picked that just in time! 🎯',
+  'So close! 😱',
+  'Nice call! 👏',
   'GG!',
 ] as const;
 

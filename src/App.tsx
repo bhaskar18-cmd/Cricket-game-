@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { BingoProArena } from './components/BingoProArena';
 import { ChatDrawer } from './components/ChatDrawer';
 import { DotsBoxesArena } from './components/DotsBoxesArena';
 import { FlickSoccerArena, IncomingSoccerShot } from './components/FlickSoccerArena';
@@ -52,6 +53,19 @@ import {
   WordLength,
   WordRuleMode,
 } from './types/game';
+import {
+  BingoGridDim,
+  BingoPlayerCount,
+  BingoPublicMatchState,
+} from './types/bingoPro';
+import {
+  chooseBingoNumberForBoard,
+  createBingoPublicState,
+  createShuffledBoard,
+  isValidCompleteBingoBoard,
+  markBingoPlayerReady,
+  resolveBingoHostCall,
+} from './utils/bingoProEngine';
 import { chooseAINumber, chooseAITossDecision } from './utils/ai';
 import {
   applyBricksGuessResult,
@@ -147,6 +161,10 @@ export function App() {
   const [ludoPlayerCount, setLudoPlayerCount] = useState<LudoPlayerCount>(4);
   const [ludoTokensPerPlayer, setLudoTokensPerPlayer] =
     useState<LudoTokensPerPlayer>(4);
+  const [bingoRows, setBingoRows] = useState<BingoGridDim>(5);
+  const [bingoCols, setBingoCols] = useState<BingoGridDim>(5);
+  const [bingoPlayerCount, setBingoPlayerCount] = useState<BingoPlayerCount>(2);
+  const [bingoTimerEnabled, setBingoTimerEnabled] = useState<boolean>(true);
   const [aiDifficulty, setAiDifficulty] = useState<AIDifficulty>('pro');
 
   // Active Match States (at most one active at a time)
@@ -156,6 +174,7 @@ export function App() {
   const [bricksMatch, setBricksMatch] = useState<BricksMatchState | null>(null);
   const [ludoMatch, setLudoMatch] = useState<LudoMatchState | null>(null);
   const [sniper3dMatch, setSniper3dMatch] = useState<Sniper3DMatchState | null>(null);
+  const [bingoMatch, setBingoMatch] = useState<BingoPublicMatchState | null>(null);
 
   // Auxiliary Arena States
   const [cricketLocalPick, setCricketLocalPick] = useState<HandNumber | null>(null);
@@ -188,6 +207,7 @@ export function App() {
   }>({ ballNumber: 0, host: null, guest: null });
   const hostBricksSecretRef = useRef<BricksSecretSetup | null>(null);
   const guestBricksSecretRef = useRef<BricksSecretSetup | null>(null);
+  const bingoHostBoardsRef = useRef<Record<string, number[]>>({});
   const bricksSeqRef = useRef<number>(1);
   const lastSniperMoveSendAtRef = useRef<number>(0);
   const timersRef = useRef<Set<number>>(new Set());
@@ -206,6 +226,8 @@ export function App() {
   ludoMatchRef.current = ludoMatch;
   const sniper3dMatchRef = useRef(sniper3dMatch);
   sniper3dMatchRef.current = sniper3dMatch;
+  const bingoMatchRef = useRef(bingoMatch);
+  bingoMatchRef.current = bingoMatch;
   const activeGameRef = useRef(activeGame);
   activeGameRef.current = activeGame;
   const chatOpenRef = useRef(chatOpen);
@@ -304,6 +326,10 @@ export function App() {
         bricksTeamMode: overrides?.bricksTeamMode ?? bricksTeamMode,
         ludoMode: overrides?.ludoMode ?? ludoMode,
         sniper3dTeamMode: overrides?.sniper3dTeamMode ?? sniper3dTeamMode,
+        bingoRows: overrides?.bingoRows ?? bingoRows,
+        bingoCols: overrides?.bingoCols ?? bingoCols,
+        bingoPlayerCount: overrides?.bingoPlayerCount ?? bingoPlayerCount,
+        bingoTimerEnabled: overrides?.bingoTimerEnabled ?? bingoTimerEnabled,
         cricketSlots: overrides?.cricketSlots ?? cricketSlots,
         format: overrides?.format ?? matchFormat,
         maxWickets: overrides?.maxWickets ?? maxWickets,
@@ -317,6 +343,10 @@ export function App() {
       });
     },
     [
+      bingoCols,
+      bingoPlayerCount,
+      bingoRows,
+      bingoTimerEnabled,
       bricksTeamMode,
       bricksWordLength,
       bricksWordRule,
@@ -343,6 +373,7 @@ export function App() {
     cricketPicksRef.current = { ballNumber: 0, host: null, guest: null };
     hostBricksSecretRef.current = null;
     guestBricksSecretRef.current = null;
+    bingoHostBoardsRef.current = {};
     sniperPositionsOverrideRef.current = {};
     setCricketMatch(null);
     setSoccerMatch(null);
@@ -350,6 +381,7 @@ export function App() {
     setBricksMatch(null);
     setLudoMatch(null);
     setSniper3dMatch(null);
+    setBingoMatch(null);
     setCricketLocalPick(null);
     setCricketAnimating(false);
     setSoccerIncomingShot(null);
@@ -375,6 +407,10 @@ export function App() {
         bricksTeamMode,
         ludoMode,
         sniper3dTeamMode,
+        bingoRows,
+        bingoCols,
+        bingoPlayerCount,
+        bingoTimerEnabled,
         cricketSlots,
         cricketState: null,
         soccerState: null,
@@ -382,6 +418,7 @@ export function App() {
         bricksState: null,
         ludoState: null,
         sniper3dState: null,
+        bingoState: null,
       });
     } else if (peer.role === 'guest') {
       peer.cleanupPeer();
@@ -390,6 +427,10 @@ export function App() {
       setRoomRoster([]);
     }
   }, [
+    bingoCols,
+    bingoPlayerCount,
+    bingoRows,
+    bingoTimerEnabled,
     bricksTeamMode,
     cricketSlots,
     cricketTeamMode,
@@ -876,6 +917,57 @@ export function App() {
     return () => window.clearTimeout(t);
   }, [fireSniperShotOnHost, isRoomHost, scheduleTimeout, sniper3dMatch]);
 
+  // Bingo Pro: Host/Solo AI turn execution (private boards stay strictly in Host ref)
+  useEffect(() => {
+    const bm = bingoMatch;
+    if (!bm || bm.phase !== 'PLAYING') return;
+    if (bm.mode === 'online' && !isRoomHost) return;
+    const active = bm.players[bm.currentTurnIndex];
+    if (!active || !active.isAI) return;
+
+    const delayMs = 700 + Math.floor(Math.random() * 450);
+    const id = scheduleTimeout(() => {
+      const latest = bingoMatchRef.current;
+      if (!latest || latest.phase !== 'PLAYING') return;
+      const ai = latest.players[latest.currentTurnIndex];
+      if (!ai || !ai.isAI) return;
+      const aiBoard =
+        bingoHostBoardsRef.current[ai.id] ??
+        createShuffledBoard(latest.rows, latest.cols);
+      bingoHostBoardsRef.current[ai.id] = aiBoard;
+      const pick = chooseBingoNumberForBoard(
+        latest.rows,
+        latest.cols,
+        aiBoard,
+        latest.calledNumbers
+      );
+      const nextState = resolveBingoHostCall(
+        latest,
+        bingoHostBoardsRef.current,
+        ai.id,
+        pick,
+        false
+      );
+      setBingoMatch(nextState);
+      if (latest.mode === 'online' && isRoomHost) {
+        peer.sendMessage({ type: 'BINGO_STATE_SYNC', state: nextState });
+      }
+    }, delayMs);
+
+    return () => {
+      window.clearTimeout(id);
+      timersRef.current.delete(id);
+    };
+  }, [
+    bingoMatch?.phase,
+    bingoMatch?.currentTurnIndex,
+    bingoMatch?.lastCall?.seq,
+    bingoMatch?.mode,
+    isRoomHost,
+    peer,
+    scheduleTimeout,
+  ]);
+
   // =========================================================================
   // PEER MESSAGE HANDLER (Star Topology: Host Authoritative)
   // =========================================================================
@@ -890,6 +982,10 @@ export function App() {
       bricksTeamMode,
       ludoMode,
       sniper3dTeamMode,
+      bingoRows,
+      bingoCols,
+      bingoPlayerCount,
+      bingoTimerEnabled,
       cricketSlots,
       cricketState: cricketMatchRef.current,
       soccerState: soccerMatchRef.current,
@@ -897,8 +993,13 @@ export function App() {
       bricksState: bricksMatchRef.current,
       ludoState: ludoMatchRef.current,
       sniper3dState: sniper3dMatchRef.current,
+      bingoState: bingoMatchRef.current,
     }),
     [
+      bingoCols,
+      bingoPlayerCount,
+      bingoRows,
+      bingoTimerEnabled,
       bricksTeamMode,
       cricketSlots,
       cricketTeamMode,
@@ -967,6 +1068,12 @@ export function App() {
             if (msg.bricksTeamMode) setBricksTeamMode(msg.bricksTeamMode);
             if (msg.ludoMode) setLudoMode(msg.ludoMode);
             if (msg.sniper3dTeamMode) setSniper3dTeamMode(msg.sniper3dTeamMode);
+            if (msg.bingoRows) setBingoRows(msg.bingoRows);
+            if (msg.bingoCols) setBingoCols(msg.bingoCols);
+            if (msg.bingoPlayerCount) setBingoPlayerCount(msg.bingoPlayerCount);
+            if (typeof msg.bingoTimerEnabled === 'boolean') {
+              setBingoTimerEnabled(msg.bingoTimerEnabled);
+            }
             if (msg.cricketSlots) setCricketSlots(msg.cricketSlots);
             setMatchFormat(msg.format);
             setMaxWickets(msg.maxWickets);
@@ -1051,6 +1158,12 @@ export function App() {
             if (msg.bricksTeamMode) setBricksTeamMode(msg.bricksTeamMode);
             if (msg.ludoMode) setLudoMode(msg.ludoMode);
             if (msg.sniper3dTeamMode) setSniper3dTeamMode(msg.sniper3dTeamMode);
+            if (msg.bingoRows) setBingoRows(msg.bingoRows);
+            if (msg.bingoCols) setBingoCols(msg.bingoCols);
+            if (msg.bingoPlayerCount) setBingoPlayerCount(msg.bingoPlayerCount);
+            if (typeof msg.bingoTimerEnabled === 'boolean') {
+              setBingoTimerEnabled(msg.bingoTimerEnabled);
+            }
             if (msg.cricketSlots) setCricketSlots(msg.cricketSlots);
 
             const hasAnyState = Boolean(
@@ -1059,7 +1172,8 @@ export function App() {
                 msg.dotsState ||
                 msg.bricksState ||
                 msg.ludoState ||
-                msg.sniper3dState
+                msg.sniper3dState ||
+                msg.bingoState
             );
             if (!hasAnyState) {
               resetActiveMatchesLocally();
@@ -1070,6 +1184,7 @@ export function App() {
               setBricksMatch(msg.bricksState);
               setLudoMatch(msg.ludoState);
               setSniper3dMatch(msg.sniper3dState ?? null);
+              setBingoMatch(msg.bingoState ?? null);
             }
           }
           break;
@@ -1085,6 +1200,7 @@ export function App() {
             setBricksMatch(msg.bricksState ?? null);
             setLudoMatch(msg.ludoState ?? null);
             setSniper3dMatch(msg.sniper3dState ?? null);
+            setBingoMatch(msg.bingoState ?? null);
           }
           break;
         }
@@ -1884,6 +2000,78 @@ export function App() {
           break;
         }
 
+        // ---- BINGO PRO (HOST-AUTHORITATIVE, STRICT BOARD PRIVACY) ----
+        case 'BINGO_STATE_SYNC': {
+          if (!isHost) {
+            setBingoMatch(msg.state);
+          }
+          break;
+        }
+
+        case 'BINGO_BOARD_READY': {
+          if (isHost && bingoMatchRef.current) {
+            const cur = bingoMatchRef.current;
+            if (!isValidCompleteBingoBoard(msg.board, cur.rows, cur.cols)) break;
+            // Store guest's board privately on Host ONLY (never broadcast until MATCH_OVER)
+            bingoHostBoardsRef.current[msg.playerId] = [...msg.board];
+            const nextState = markBingoPlayerReady(cur, msg.playerId);
+            setBingoMatch(nextState);
+            peer.sendMessage({ type: 'BINGO_STATE_SYNC', state: nextState });
+          }
+          break;
+        }
+
+        case 'BINGO_CALL_REQUEST': {
+          if (isHost && bingoMatchRef.current) {
+            const cur = bingoMatchRef.current;
+            const nextState = resolveBingoHostCall(
+              cur,
+              bingoHostBoardsRef.current,
+              msg.playerId,
+              msg.number,
+              Boolean(msg.autoTimedOut)
+            );
+            if (nextState !== cur) {
+              setBingoMatch(nextState);
+              peer.sendMessage({ type: 'BINGO_STATE_SYNC', state: nextState });
+            }
+          }
+          break;
+        }
+
+        case 'BINGO_REMATCH_REQUEST': {
+          if (isHost && bingoMatchRef.current) {
+            const cur = bingoMatchRef.current;
+            if (msg.action === 'play_again') {
+              const nextReady = Array.from(
+                new Set([...cur.rematchReadyIds, msg.playerId])
+              );
+              const humanIds = cur.players.filter((p) => !p.isAI).map((p) => p.id);
+              const allHumansReady = humanIds.every((id) => nextReady.includes(id));
+              if (allHumansReady) {
+                const { publicState, initialAIBoards } = createBingoPublicState({
+                  mode: cur.mode,
+                  rows: cur.rows,
+                  cols: cur.cols,
+                  playerCount: cur.playerCount,
+                  timerEnabled: cur.timerEnabled,
+                  humans: cur.players
+                    .filter((p) => !p.isAI)
+                    .map((p) => ({ id: p.id, name: p.name, isHost: p.isHost })),
+                });
+                bingoHostBoardsRef.current = { ...initialAIBoards };
+                setBingoMatch(publicState);
+                peer.sendMessage({ type: 'BINGO_STATE_SYNC', state: publicState });
+              } else {
+                const updated = { ...cur, rematchReadyIds: nextReady };
+                setBingoMatch(updated);
+                peer.sendMessage({ type: 'BINGO_STATE_SYNC', state: updated });
+              }
+            }
+          }
+          break;
+        }
+
         default:
           break;
       }
@@ -2234,11 +2422,37 @@ export function App() {
             sniper3dState: init,
           });
         }
+      } else if (activeGame === 'bingo') {
+        const humans =
+          mode === 'online'
+            ? buildCurrentHumansList()
+            : [{ id: 'host', name: myName, isHost: true }];
+        const { publicState, initialAIBoards } = createBingoPublicState({
+          mode,
+          rows: bingoRows,
+          cols: bingoCols,
+          playerCount: bingoPlayerCount,
+          timerEnabled: bingoTimerEnabled,
+          humans,
+        });
+        bingoHostBoardsRef.current = { ...initialAIBoards };
+        setBingoMatch(publicState);
+        if (mode === 'online' && peer.role === 'host') {
+          peer.sendMessage({
+            type: 'SWITCH_GAME',
+            game: 'bingo',
+            bingoState: publicState,
+          });
+        }
       }
     },
     [
       activeGame,
       aiDifficulty,
+      bingoCols,
+      bingoPlayerCount,
+      bingoRows,
+      bingoTimerEnabled,
       bricksTeamMode,
       bricksWordLength,
       bricksWordRule,
@@ -3404,7 +3618,139 @@ export function App() {
       );
     }
 
-    // 7. MAIN 6-IN-1 HUB LOBBY
+    // 7. BINGO PRO (CUSTOM GRID EDITION — STRICT PRIVACY, HOST-AUTHORITATIVE)
+    if (bingoMatch) {
+      const bm = bingoMatch;
+      return (
+        <BingoProArena
+          match={bm}
+          localPlayerId={localPlayerId}
+          isRoomHost={isRoomHost}
+          muted={muted}
+          onToggleMute={handleToggleMute}
+          onLeaveToLobby={handleLeaveToLobby}
+          onSubmitBoardReady={(board) => {
+            if (bm.mode === 'solo' || isRoomHost) {
+              bingoHostBoardsRef.current[localPlayerId] = [...board];
+              const nextState = markBingoPlayerReady(bm, localPlayerId);
+              setBingoMatch(nextState);
+              if (bm.mode === 'online') {
+                peer.sendMessage({ type: 'BINGO_STATE_SYNC', state: nextState });
+              }
+            } else {
+              peer.sendMessage({
+                type: 'BINGO_BOARD_READY',
+                playerId: localPlayerId,
+                board,
+              });
+            }
+          }}
+          onCallNumber={(num, autoTimedOut = false) => {
+            if (bm.mode === 'solo' || isRoomHost) {
+              const nextState = resolveBingoHostCall(
+                bm,
+                bingoHostBoardsRef.current,
+                localPlayerId,
+                num,
+                autoTimedOut
+              );
+              if (nextState !== bm) {
+                setBingoMatch(nextState);
+                if (bm.mode === 'online') {
+                  peer.sendMessage({ type: 'BINGO_STATE_SYNC', state: nextState });
+                }
+              }
+            } else {
+              peer.sendMessage({
+                type: 'BINGO_CALL_REQUEST',
+                playerId: localPlayerId,
+                number: num,
+                autoTimedOut,
+              });
+            }
+          }}
+          onPlayAgain={() => {
+            if (bm.mode === 'solo') {
+              const { publicState, initialAIBoards } = createBingoPublicState({
+                mode: 'solo',
+                rows: bm.rows,
+                cols: bm.cols,
+                playerCount: bm.playerCount,
+                timerEnabled: bm.timerEnabled,
+                humans: [{ id: 'host', name: playerName.trim() || 'You', isHost: true }],
+              });
+              bingoHostBoardsRef.current = { ...initialAIBoards };
+              setBingoMatch(publicState);
+            } else if (isRoomHost) {
+              const nextReady = Array.from(
+                new Set([...bm.rematchReadyIds, localPlayerId])
+              );
+              const humanIds = bm.players.filter((p) => !p.isAI).map((p) => p.id);
+              const allHumansReady = humanIds.every((id) => nextReady.includes(id));
+              if (allHumansReady) {
+                const { publicState, initialAIBoards } = createBingoPublicState({
+                  mode: 'online',
+                  rows: bm.rows,
+                  cols: bm.cols,
+                  playerCount: bm.playerCount,
+                  timerEnabled: bm.timerEnabled,
+                  humans: bm.players
+                    .filter((p) => !p.isAI)
+                    .map((p) => ({ id: p.id, name: p.name, isHost: p.isHost })),
+                });
+                bingoHostBoardsRef.current = { ...initialAIBoards };
+                setBingoMatch(publicState);
+                peer.sendMessage({ type: 'BINGO_STATE_SYNC', state: publicState });
+              } else {
+                const updated = { ...bm, rematchReadyIds: nextReady };
+                setBingoMatch(updated);
+                peer.sendMessage({ type: 'BINGO_STATE_SYNC', state: updated });
+              }
+            } else {
+              peer.sendMessage({
+                type: 'BINGO_REMATCH_REQUEST',
+                playerId: localPlayerId,
+                action: 'play_again',
+              });
+            }
+          }}
+          onChangeGridAndRestart={(cfg) => {
+            setBingoRows(cfg.rows);
+            setBingoCols(cfg.cols);
+            setBingoPlayerCount(cfg.playerCount);
+            setBingoTimerEnabled(cfg.timerEnabled);
+            const humans =
+              bm.mode === 'online'
+                ? buildCurrentHumansList()
+                : [{ id: 'host', name: playerName.trim() || 'You', isHost: true }];
+            const { publicState, initialAIBoards } = createBingoPublicState({
+              mode: bm.mode,
+              rows: cfg.rows,
+              cols: cfg.cols,
+              playerCount: cfg.playerCount,
+              timerEnabled: cfg.timerEnabled,
+              humans,
+            });
+            bingoHostBoardsRef.current = { ...initialAIBoards };
+            setBingoMatch(publicState);
+            if (bm.mode === 'online' && isRoomHost) {
+              broadcastSettingsUpdate({
+                bingoRows: cfg.rows,
+                bingoCols: cfg.cols,
+                bingoPlayerCount: cfg.playerCount,
+                bingoTimerEnabled: cfg.timerEnabled,
+              });
+              peer.sendMessage({ type: 'BINGO_STATE_SYNC', state: publicState });
+            }
+          }}
+          unreadCount={unreadCount}
+          floatingBubble={floatingBubble}
+          onOpenChatDrawer={handleOpenChatDrawer}
+        />
+      );
+    }
+
+    // 8. MAIN 7-IN-1 HUB LOBBY
     return (
       <LobbyScreen
         activeGame={activeGame}
@@ -3504,6 +3850,26 @@ export function App() {
         onChangeLudoTokensPerPlayer={(c) => {
           setLudoTokensPerPlayer(c);
           broadcastSettingsUpdate({ ludoTokensPerPlayer: c });
+        }}
+        bingoRows={bingoRows}
+        onChangeBingoRows={(r) => {
+          setBingoRows(r);
+          broadcastSettingsUpdate({ bingoRows: r });
+        }}
+        bingoCols={bingoCols}
+        onChangeBingoCols={(c) => {
+          setBingoCols(c);
+          broadcastSettingsUpdate({ bingoCols: c });
+        }}
+        bingoPlayerCount={bingoPlayerCount}
+        onChangeBingoPlayerCount={(cnt) => {
+          setBingoPlayerCount(cnt);
+          broadcastSettingsUpdate({ bingoPlayerCount: cnt });
+        }}
+        bingoTimerEnabled={bingoTimerEnabled}
+        onChangeBingoTimerEnabled={(enabled) => {
+          setBingoTimerEnabled(enabled);
+          broadcastSettingsUpdate({ bingoTimerEnabled: enabled });
         }}
         onCreateRoom={handleCreateRoom}
         onJoinRoom={handleJoinRoom}

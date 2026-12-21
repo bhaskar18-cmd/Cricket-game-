@@ -41,6 +41,15 @@ import {
   WordLength,
   WordRuleMode,
 } from '../types/game';
+import { BingoGridDim, BingoPlayerCount } from '../types/bingoPro';
+import {
+  GRID_DIMS as BINGO_GRID_DIMS,
+  GRID_PRESETS as BINGO_GRID_PRESETS,
+  PLAYER_COUNTS as BINGO_PLAYER_COUNTS,
+  getTargetLines as getBingoTargetLines,
+  getTotalNumbers as getBingoTotalNumbers,
+  hasDiagonalLines as hasBingoDiagonals,
+} from '../utils/bingoProEngine';
 import { buildRoomRoster, LUDO_COLOR_META } from '../utils/ludoEngine';
 import { GameSwitcherBar } from './GameSwitcherBar';
 import { HandIcon } from './HandIcon';
@@ -101,6 +110,14 @@ interface LobbyScreenProps {
   onChangeLudoPlayerCount: (count: LudoPlayerCount) => void;
   ludoTokensPerPlayer: LudoTokensPerPlayer;
   onChangeLudoTokensPerPlayer: (count: LudoTokensPerPlayer) => void;
+  bingoRows: BingoGridDim;
+  onChangeBingoRows: (r: BingoGridDim) => void;
+  bingoCols: BingoGridDim;
+  onChangeBingoCols: (c: BingoGridDim) => void;
+  bingoPlayerCount: BingoPlayerCount;
+  onChangeBingoPlayerCount: (cnt: BingoPlayerCount) => void;
+  bingoTimerEnabled: boolean;
+  onChangeBingoTimerEnabled: (enabled: boolean) => void;
   onCreateRoom: () => void;
   onJoinRoom: () => void;
   onReconnect: () => void;
@@ -167,6 +184,14 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   onChangeLudoPlayerCount,
   ludoTokensPerPlayer,
   onChangeLudoTokensPerPlayer,
+  bingoRows,
+  onChangeBingoRows,
+  bingoCols,
+  onChangeBingoCols,
+  bingoPlayerCount,
+  onChangeBingoPlayerCount,
+  bingoTimerEnabled,
+  onChangeBingoTimerEnabled,
   onCreateRoom,
   onJoinRoom,
   onReconnect,
@@ -195,7 +220,136 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
             ? bricksTeamMode === '2v2'
             : activeGame === 'sniper3d'
               ? sniper3dTeamMode === '2v2'
-              : ludoMode === '2v2';
+              : activeGame === 'ludo'
+                ? ludoMode === '2v2'
+                : false;
+
+  const bingoTotalNums = getBingoTotalNumbers(bingoRows, bingoCols);
+  const bingoTargetLines = getBingoTargetLines(bingoRows, bingoCols);
+  const bingoHasDiags = hasBingoDiagonals(bingoRows, bingoCols);
+
+  const renderBingoConfigControls = (variant: 'online' | 'solo') => (
+    <div className="flex flex-col gap-3">
+      <div>
+        <div className="flex items-center justify-between mb-1.5">
+          <p className="text-xs font-medium text-slate-400">Grid Presets</p>
+          <span className="font-mono text-[11px] font-bold text-cyan-300 tabular-nums">
+            {bingoRows}×{bingoCols} · 1–{bingoTotalNums} · Win {bingoTargetLines}
+          </span>
+        </div>
+        <div className="grid grid-cols-4 gap-1.5">
+          {BINGO_GRID_PRESETS.map((preset) => {
+            const active = bingoRows === preset.rows && bingoCols === preset.cols;
+            return (
+              <button
+                key={preset.label}
+                type="button"
+                onClick={() => {
+                  onChangeBingoRows(preset.rows);
+                  onChangeBingoCols(preset.cols);
+                }}
+                className={`min-h-[44px] rounded-xl border font-mono text-xs font-bold flex flex-col items-center justify-center transition-all cursor-pointer ${
+                  active
+                    ? 'bg-cyan-500/20 border-cyan-400/75 text-white shadow-[0_0_16px_-6px_rgba(34,211,238,0.5)]'
+                    : variant === 'online'
+                      ? 'bg-slate-900/90 border-white/10 text-slate-300 hover:border-white/25'
+                      : 'bg-slate-950/65 border-white/10 text-slate-300 hover:border-white/25'
+                }`}
+              >
+                <span>{preset.label}</span>
+                <span className="text-[10px] font-normal text-slate-400">
+                  1–{getBingoTotalNumbers(preset.rows, preset.cols)}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="grid grid-cols-2 gap-2.5">
+        <div>
+          <p className="text-[11px] font-medium text-slate-400 mb-1">Rows (4–7)</p>
+          <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-slate-950/70 border border-white/10">
+            {BINGO_GRID_DIMS.map((d) => (
+              <button
+                key={`br-${d}`}
+                type="button"
+                onClick={() => onChangeBingoRows(d)}
+                className={`min-h-[34px] rounded-lg font-mono text-xs font-bold cursor-pointer ${
+                  bingoRows === d
+                    ? 'bg-cyan-500/25 border border-cyan-400/70 text-cyan-100'
+                    : 'text-slate-400 hover:text-white border border-transparent'
+                }`}
+              >
+                {d}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div>
+          <p className="text-[11px] font-medium text-slate-400 mb-1">Cols (4–7)</p>
+          <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-slate-950/70 border border-white/10">
+            {BINGO_GRID_DIMS.map((d) => (
+              <button
+                key={`bc-${d}`}
+                type="button"
+                onClick={() => onChangeBingoCols(d)}
+                className={`min-h-[34px] rounded-lg font-mono text-xs font-bold cursor-pointer ${
+                  bingoCols === d
+                    ? 'bg-purple-500/25 border border-purple-400/70 text-purple-100'
+                    : 'text-slate-400 hover:text-white border border-transparent'
+                }`}
+              >
+                {d}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <p className="text-[11px] font-medium text-slate-400 mb-1.5">
+          Players (AI fills open seats)
+        </p>
+        <div className="grid grid-cols-3 gap-2">
+          {BINGO_PLAYER_COUNTS.map((cnt) => (
+            <button
+              key={cnt}
+              type="button"
+              onClick={() => onChangeBingoPlayerCount(cnt)}
+              className={`min-h-[42px] px-2 rounded-xl border text-xs font-bold flex flex-col items-center justify-center cursor-pointer transition-all ${
+                bingoPlayerCount === cnt
+                  ? 'bg-purple-500/22 border-purple-400/75 text-white'
+                  : 'bg-slate-950/60 border-white/10 text-slate-300 hover:border-white/25'
+              }`}
+            >
+              <span className="font-mono">{cnt}P</span>
+              <span className="text-[10px] font-normal text-slate-400">
+                {cnt === 2 ? '1v1' : cnt === 3 ? '1v1v1' : 'FFA'}
+              </span>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="flex items-center justify-between gap-2 rounded-xl bg-slate-950/60 border border-white/10 px-3 py-2">
+        <span className="text-[11px] text-slate-300">
+          {bingoHasDiags ? 'Rows · Cols · Diags' : 'Rows · Cols only'}
+        </span>
+        <button
+          type="button"
+          onClick={() => onChangeBingoTimerEnabled(!bingoTimerEnabled)}
+          className={`px-2.5 py-1 rounded-lg border font-mono text-[11px] font-bold cursor-pointer ${
+            bingoTimerEnabled
+              ? 'bg-cyan-500/20 border-cyan-400/60 text-cyan-200'
+              : 'bg-white/5 border-white/10 text-slate-400'
+          }`}
+        >
+          15s Timer: {bingoTimerEnabled ? 'ON' : 'OFF'}
+        </button>
+      </div>
+    </div>
+  );
 
   const joinProgressLabel =
     connectionStatus === 'connected'
@@ -440,6 +594,8 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
               <span className="text-base sm:text-lg" aria-hidden="true">🧱</span>
             ) : activeGame === 'sniper3d' ? (
               <span className="text-base sm:text-lg" aria-hidden="true">🎯</span>
+            ) : activeGame === 'bingo' ? (
+              <span className="text-base sm:text-lg" aria-hidden="true">🔢</span>
             ) : (
               <span className="text-base sm:text-lg" aria-hidden="true">🎲</span>
             )}
@@ -537,6 +693,60 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
           </div>
         </section>
 
+        {/* 7-Game Arcade Hub Selector Grid (with dark glassmorphism Bingo Pro card) */}
+        <section
+          aria-label="Arcade Games"
+          className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5"
+        >
+          {(
+            [
+              { id: 'cricket', icon: '🏏', title: 'Hand Cricket', badge: '1v1 / 2v2', accent: 'cyan' },
+              { id: 'soccer', icon: '⚽', title: 'Flick Soccer', badge: '1v1 / 2v2', accent: 'emerald' },
+              { id: 'dots', icon: '🟦', title: 'Dots & Boxes', badge: '1v1 / 2v2', accent: 'sky' },
+              { id: 'bricks', icon: '🧱', title: 'Word Bricks', badge: '1v1 / 2v2', accent: 'amber' },
+              { id: 'ludo', icon: '🎲', title: 'Ludo', badge: '2–4P', accent: 'rose' },
+              { id: 'sniper3d', icon: '🎯', title: 'Wall Sniper 3D', badge: '1v1 / 2v2', accent: 'purple' },
+              { id: 'bingo', icon: '🔢', title: 'Bingo Pro', badge: '2–4P • Custom Grid', accent: 'bingo' },
+            ] as const
+          ).map((g) => {
+            const selected = activeGame === g.id;
+            const isBingo = g.id === 'bingo';
+            return (
+              <button
+                key={g.id}
+                type="button"
+                onClick={() => onSwitchGame(g.id)}
+                className={`rounded-2xl p-2.5 text-left border backdrop-blur-xl transition-all cursor-pointer flex flex-col gap-1 min-w-0 ${
+                  selected
+                    ? isBingo
+                      ? 'bg-gradient-to-br from-cyan-500/22 via-slate-900/75 to-purple-500/22 border-cyan-300/80 shadow-[0_0_24px_-6px_rgba(34,211,238,0.5)]'
+                      : 'bg-slate-800/80 border-cyan-400/70 shadow-[0_0_20px_-8px_rgba(34,211,238,0.45)]'
+                    : isBingo
+                      ? 'bg-gradient-to-br from-slate-900/75 to-purple-950/45 border-cyan-400/30 hover:border-cyan-300/70'
+                      : 'bg-slate-900/55 border-white/10 hover:border-white/25'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-lg" aria-hidden="true">{g.icon}</span>
+                  {selected && (
+                    <span className="w-2 h-2 rounded-full bg-cyan-400 shadow-[0_0_8px_#22d3ee]" />
+                  )}
+                </div>
+                <span className="text-xs font-extrabold text-white truncate">
+                  {g.title}
+                </span>
+                <span
+                  className={`text-[10px] font-semibold truncate ${
+                    isBingo ? 'text-cyan-200' : 'text-slate-400'
+                  }`}
+                >
+                  {g.badge}
+                </span>
+              </button>
+            );
+          })}
+        </section>
+
         {/* Two-Column Mode Grid on Desktop, Clean Stack on Mobile */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
           {/* Card 1: Play Online 1v1 (PeerJS) */}
@@ -547,26 +757,30 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                   <div className="flex items-center gap-2 text-cyan-300 text-xs font-semibold tracking-wide">
                     <Users className="w-4 h-4" />
                     <span>
-                      {activeGame === 'ludo'
-                        ? ludoMode === '2v2'
-                          ? 'Online 2v2 Team Ludo & Chat'
-                          : 'Online 2–4P Ludo & Group Chat'
-                        : isCurrentGame2v2
-                          ? 'Online 2v2 Teams & Group Chat'
-                          : 'Online 1v1 Multiplayer'}
+                      {activeGame === 'bingo'
+                        ? 'Online 2–4P Bingo Pro · Strict Privacy'
+                        : activeGame === 'ludo'
+                          ? ludoMode === '2v2'
+                            ? 'Online 2v2 Team Ludo & Chat'
+                            : 'Online 2–4P Ludo & Group Chat'
+                          : isCurrentGame2v2
+                            ? 'Online 2v2 Teams & Group Chat'
+                            : 'Online 1v1 Multiplayer'}
                     </span>
                   </div>
                   <h2 className="font-display text-2xl font-bold text-white mt-1">
-                    {activeGame === 'ludo' || isCurrentGame2v2
+                    {activeGame === 'bingo' || activeGame === 'ludo' || isCurrentGame2v2
                       ? 'Play With Friends'
                       : 'Play With a Friend'}
                   </h2>
                   <p className="text-sm text-slate-300 mt-1 leading-relaxed">
-                    {isCurrentGame2v2
-                      ? 'Up to 4 friends can join Team A vs Team B—empty team slots auto-fill with AI Bots.'
-                      : activeGame === 'ludo'
-                        ? 'Up to 4 friends can join your 5-letter room—empty Ludo seats auto-fill with AI Bots.'
-                        : 'Create a private 5-letter room or join a friend over real-time P2P with live chat.'}
+                    {activeGame === 'bingo'
+                      ? 'Arrange your private grid while opponents stay hidden. Empty seats auto-fill with smart AI Bots.'
+                      : isCurrentGame2v2
+                        ? 'Up to 4 friends can join Team A vs Team B—empty team slots auto-fill with AI Bots.'
+                        : activeGame === 'ludo'
+                          ? 'Up to 4 friends can join your 5-letter room—empty Ludo seats auto-fill with AI Bots.'
+                          : 'Create a private 5-letter room or join a friend over real-time P2P with live chat.'}
                   </p>
                 </div>
               </div>
@@ -888,6 +1102,8 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                         <span className="font-mono text-cyan-300 font-semibold">24-Brick Walls</span>
                       </div>
                     </div>
+                  ) : activeGame === 'bingo' ? (
+                    renderBingoConfigControls('online')
                   ) : (
                     <div className="flex flex-col gap-3">
                       <div>
@@ -1082,9 +1298,11 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                                     ? sniper3dTeamMode === '2v2'
                                       ? 'Deploy 2v2 Sniper 3D'
                                       : 'Deploy Sniper 3D'
-                                    : ludoMode === '2v2'
-                                      ? 'Start 2v2 Ludo'
-                                      : 'Start Ludo Match'}
+                                    : activeGame === 'bingo'
+                                      ? `Start ${bingoRows}×${bingoCols} Bingo Pro`
+                                      : ludoMode === '2v2'
+                                        ? 'Start 2v2 Ludo'
+                                        : 'Start Ludo Match'}
                         </span>
                       </button>
                     </div>
@@ -1200,9 +1418,11 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                                     ? sniper3dTeamMode === '2v2'
                                       ? '2v2 Wall Sniper 3D'
                                       : '1v1 Wall Sniper 3D'
-                                    : ludoMode === '2v2'
-                                      ? '2v2 Team Ludo'
-                                      : 'Ludo Setup'}
+                                    : activeGame === 'bingo'
+                                      ? 'Bingo Pro (Custom Grid)'
+                                      : ludoMode === '2v2'
+                                        ? '2v2 Team Ludo'
+                                        : 'Ludo Setup'}
                         </span>
                         <span className="font-semibold text-cyan-200">
                           {activeGame === 'cricket'
@@ -1219,9 +1439,11 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                                   ? `${bricksTeamMode === '2v2' ? '2v2 · ' : ''}${bricksWordLength} Letters · ${bricksWordRule === 'dictionary' ? 'Dictionary' : 'Freestyle'}`
                                   : activeGame === 'sniper3d'
                                     ? `${sniper3dTeamMode.toUpperCase()} · 2 HP · Destructible Walls`
-                                    : ludoMode === '2v2'
-                                      ? `2v2 Teams · ${ludoTokensPerPlayer} Tokens`
-                                      : `${ludoPlayerCount} Players · ${ludoTokensPerPlayer} Tokens`}
+                                    : activeGame === 'bingo'
+                                      ? `${bingoPlayerCount}P · ${bingoRows}×${bingoCols} (1–${bingoTotalNums}) · Win ${bingoTargetLines}`
+                                      : ludoMode === '2v2'
+                                        ? `2v2 Teams · ${ludoTokensPerPlayer} Tokens`
+                                        : `${ludoPlayerCount} Players · ${ludoTokensPerPlayer} Tokens`}
                         </span>
                       </div>
                       {isCurrentGame2v2 && renderCricketTeamSlots(true)}
@@ -1544,6 +1766,8 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                     </p>
                   </div>
                 </div>
+              ) : activeGame === 'bingo' ? (
+                renderBingoConfigControls('solo')
               ) : (
                 <div className="flex flex-col gap-3">
                   <div>
@@ -1664,9 +1888,11 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                           ? sniper3dTeamMode === '2v2'
                             ? 'Deploy Solo 2v2 Sniper 3D'
                             : 'Deploy Sniper 3D AI'
-                          : ludoMode === '2v2'
-                            ? 'Play Solo 2v2 Ludo'
-                            : 'Play Solo Ludo'}
+                          : activeGame === 'bingo'
+                            ? `Play Solo ${bingoRows}×${bingoCols} Bingo Pro`
+                            : ludoMode === '2v2'
+                              ? 'Play Solo 2v2 Ludo'
+                              : 'Play Solo Ludo'}
               </span>
             </button>
           </section>
@@ -1694,7 +1920,9 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                         ? 'Word Bricks Rules'
                         : activeGame === 'sniper3d'
                           ? 'Wall Sniper 3D Rules'
-                          : 'Ludo Rules (2–4 Players)'}
+                          : activeGame === 'bingo'
+                            ? 'Bingo Pro Rules (Custom Grid)'
+                            : 'Ludo Rules (2–4 Players)'}
               </h3>
               <button
                 type="button"
@@ -1784,6 +2012,21 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                 </p>
                 <p>
                   <strong className="text-emerald-400">4. 2v2 Team Play:</strong> Rotate shots across Team A &amp; Team B, ask your partner for turns, or take over AI partner shots within 2 seconds!
+                </p>
+              </div>
+            ) : activeGame === 'bingo' ? (
+              <div className="flex flex-col gap-3 text-sm text-slate-300 leading-relaxed">
+                <p>
+                  <strong className="text-cyan-300">1. Custom Grid (4×4 to 7×7):</strong> Host chooses presets (<span className="font-mono">5×5, 5×6, 6×6, 6×7</span>) or custom rows &amp; columns. Numbers run from <span className="font-mono">1</span> to <span className="font-mono">rows × cols</span>.
+                </p>
+                <p>
+                  <strong className="text-purple-300">2. Private Board Setup:</strong> Auto-Shuffle or manually place <span className="font-mono">1, 2, 3...</span>, Undo, Clear, and swap two cells before tapping <span className="font-semibold text-white">Ready</span>.
+                </p>
+                <p>
+                  <strong className="text-emerald-400">3. Strict Self-View Privacy:</strong> Opponents&apos; boards and live line counts stay hidden until the match ends. Only each player&apos;s last called number is shown under their name.
+                </p>
+                <p>
+                  <strong className="text-amber-300">4. Win Target:</strong> First player to complete <span className="font-mono">min(rows, cols)</span> lines (rows, cols, and diagonals on square grids; rows &amp; cols on rectangular grids) wins and unlocks the side-by-side board reveal!
                 </p>
               </div>
             ) : (
