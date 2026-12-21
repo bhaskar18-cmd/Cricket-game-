@@ -1,0 +1,22 @@
+name: Generate Permanent Keystore
+
+on:
+  workflow_dispatch:
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Generate keystore and print Base64
+        run: |
+          keytool -genkey -v \
+            -keystore bhaskar-release.jks \
+            -keyalg RSA -keysize 3072 -validity 10000 \
+            -alias bhaskar-key \
+            -storepass BhaskarKey2016 \
+            -keypass BhaskarKey2016 \
+            -dname "CN=Bhaskar Karmakar, OU=Dev, O=Bhaskar, L=Malda, ST=WB, C=IN"
+          echo "=== COPY EVERYTHING BETWEEN THE LINES BELOW ==="
+          base64 -w 0 bhaskar-release.jks
+          echo ""
+          echo "=== END OF SIGNING_KEY ==="
