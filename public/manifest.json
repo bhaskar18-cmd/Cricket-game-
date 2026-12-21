@@ -1,0 +1,23 @@
+{
+  "name": "Hand Cricket Pro — 7-in-1 Arcade Hub",
+  "short_name": "Arcade Hub",
+  "description": "7-in-1 real-time multiplayer arcade hub featuring Hand Cricket Pro, Flick Soccer, Dots & Boxes, Word Bricks, Ludo, Wall Sniper 3D, and Bingo Pro.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#07090e",
+  "theme_color": "#07090e",
+  "icons": [
+    {
+      "src": "/logo.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/logo.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

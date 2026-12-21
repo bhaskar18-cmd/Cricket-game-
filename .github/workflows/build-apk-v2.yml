@@ -37,6 +37,13 @@ jobs:
           fi
           npx cap sync android
 
+      - name: Apply Custom Android Launcher Icons
+        run: |
+          if [ -d "resources/android/res" ]; then
+            cp -rf resources/android/res/* android/app/src/main/res/
+            echo "Copied custom neon launcher icons and #07090e adaptive background."
+          fi
+
       - name: Ensure Android Internet Permissions
         run: |
           MANIFEST="android/app/src/main/AndroidManifest.xml"

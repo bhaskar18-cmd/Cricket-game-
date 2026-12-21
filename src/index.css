@@ -266,6 +266,17 @@
   }
 }
 
+@keyframes hubLogoPulse {
+  0%, 100% {
+    transform: scale(1);
+    filter: drop-shadow(0 0 22px rgba(34, 211, 238, 0.35));
+  }
+  50% {
+    transform: scale(1.045);
+    filter: drop-shadow(0 0 36px rgba(168, 85, 247, 0.5));
+  }
+}
+
 .bingo-line-sweep {
   stroke-dasharray: 100;
   stroke-dashoffset: 0;
@@ -284,6 +295,10 @@
   animation: bingoPickPulse 0.65s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
+.hub-logo-pulse {
+  animation: hubLogoPulse 1.4s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .ws-impact-shake,
   .ws-laser-flash,
@@ -292,7 +307,8 @@
   .bingo-line-sweep,
   .bingo-cell-pop,
   .bingo-call-flash,
-  .bingo-pick-pulse {
+  .bingo-pick-pulse,
+  .hub-logo-pulse {
     animation: none !important;
   }
 }

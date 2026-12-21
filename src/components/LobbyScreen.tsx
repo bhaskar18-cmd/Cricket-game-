@@ -580,25 +580,16 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
         <div className="absolute -bottom-32 right-1/4 w-96 h-96 rounded-full bg-emerald-500/10 blur-[120px]" />
       </div>
 
-      {/* Top Header with Always-Accessible Game Switcher */}
+      {/* Top Header with Official Logo and Always-Accessible Game Switcher */}
       <header className="relative z-10 w-full max-w-5xl mx-auto px-3 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-2.5 border-b border-white/8">
-        <div className="flex items-center gap-2 min-w-0">
-          <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-gradient-to-br from-cyan-500/25 to-emerald-500/20 border border-cyan-400/35 flex items-center justify-center text-cyan-300 shrink-0 shadow-[0_0_20px_rgba(6,182,212,0.18)]">
-            {activeGame === 'cricket' ? (
-              <HandIcon value={6} className="w-4 h-4 sm:w-6 sm:h-6" />
-            ) : activeGame === 'soccer' ? (
-              <span className="text-base sm:text-lg" aria-hidden="true">⚽</span>
-            ) : activeGame === 'dots' ? (
-              <span className="text-base sm:text-lg" aria-hidden="true">🟦</span>
-            ) : activeGame === 'bricks' ? (
-              <span className="text-base sm:text-lg" aria-hidden="true">🧱</span>
-            ) : activeGame === 'sniper3d' ? (
-              <span className="text-base sm:text-lg" aria-hidden="true">🎯</span>
-            ) : activeGame === 'bingo' ? (
-              <span className="text-base sm:text-lg" aria-hidden="true">🔢</span>
-            ) : (
-              <span className="text-base sm:text-lg" aria-hidden="true">🎲</span>
-            )}
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-[#07090e] border border-cyan-400/35 overflow-hidden shrink-0 shadow-[0_0_16px_rgba(34,211,238,0.28)]">
+            <img
+              src="/logo.png"
+              alt="Arcade Hub Logo"
+              className="w-full h-full object-cover"
+              draggable={false}
+            />
           </div>
           <h1 className="font-display text-base sm:text-xl font-extrabold tracking-tight text-white whitespace-nowrap">
             Hand Cricket Pro
